@@ -1,3 +1,4 @@
+import {report} from './plugins/git-bugfix/skills/bugfix/scripts/lib/errors.js'
 import {execFileSync} from 'node:child_process'
 import {homedir} from 'node:os'
 import path from 'node:path'
@@ -24,7 +25,7 @@ async function main(){
   execFileSync('git',['--version'],{windowsHide:true})
   console.log('正在安装 Git 缺陷修复台…')
   await mkdir(base,{recursive:true})
-  for(const dir of ['.agents','plugins'])await cp(path.join(here,dir),path.join(base,dir),{recursive:true})
+  for(const dir of ['.agents','plugins'])await cp(path.join(here,dir),path.join(base,dir),{recursive:true,filter:src=>path.basename(src)!=='log'})
   if(!configured)plugin('marketplace','add',base)
   const installed=plugin('add',id)
   const item=plugin('list','-m',market).installed.find(p=>p.pluginId===id)
@@ -35,4 +36,4 @@ async function main(){
   catch(e){console.log(e.message)}
   console.log('完全退出后重新打开 ChatGPT / Codex，在项目新对话中发送「打开 Git 缺陷修复台」。')
 }
-main().catch(e=>{console.error('操作未完成。'+e.message);process.exitCode=1})
+main().catch(e=>{report('install',e);console.error('操作未完成。'+e.message);process.exitCode=1})

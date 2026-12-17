@@ -1,3 +1,4 @@
+import {report} from './errors.js'
 /**
  * Defect fix orchestration.
  *
@@ -2201,6 +2202,7 @@ export class Fixer {
         }
         const message = error instanceof Error ? error.message : String(error)
         const stopped = entry.controller.signal.aborted || (error instanceof Error && error.code === 'fix-aborted')
+        if (!stopped) report('fix', error)
         await appendMessage(record.root, bug, 'error', message).catch(err => this.logger?.warn?.(String(err)))
         bug.fix.status = stopped ? 'stopped' : 'failed'
         bug.fix.error = message

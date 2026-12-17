@@ -41,6 +41,7 @@ function adapt(file){
     s=replace(s,/const here =[\s\S]*?const files =/, `import {resolveRepo} from '../${scripts}/lib/git.js'
 import {sessionFile} from '../${scripts}/server.js'
 import {readProjectsRegistry,writeProjectsRegistry} from '../${scripts}/lib/concurrency.js'
+import {startLog,workerEnv,report,browserError,logName,resumeLog} from '../${scripts}/lib/errors.js'
 const here='web/', scripts='ui/', core='ui/', cli='cli'
 const files =`)
     s=replace(s,"new URL('assets/', core)",'core')
@@ -64,10 +65,10 @@ try {
     asset('plugins/git-bugfix/'+name,data)
   }
   asset('.agents/plugins/marketplace.json',read('desktop/.agents/plugins/marketplace.json'))
-  for(const name of ['index.html','client.js','react.js','react-dom.js','theme.css','icon.svg','web/index.html','web/picker.js','web/web.css']){
+  for(const name of ['index.html','errors-client.js','client.js','react.js','react-dom.js','theme.css','icon.svg','web/index.html','web/picker.js','web/web.css']){
     const path=name.startsWith('web/')?name:name==='icon.svg'?core+'/assets/icon.svg':scripts+'/'+name
     let data=read(path)
-    if(['client.js','web/picker.js'].includes(name))
+    if(['errors-client.js','client.js','web/picker.js'].includes(name))
       data=hide((await transform(text(path),{minify:true,legalComments:'none'})).code,'browser')
     asset(name.startsWith('web/')?name:'ui/'+name,data)
   }

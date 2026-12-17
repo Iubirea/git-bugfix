@@ -1,7 +1,8 @@
 import { spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { startWeb } from './server.mjs'
+import { startWeb, startLog, workerEnv, report, logName } from './server.mjs'
 
+if (!process.argv.includes('--stop')) startLog(import.meta.url)
 const port = Number(process.env.BUGFIX_WEB_PORT || 17861)
 if (!Number.isInteger(port) || port < 1 || port > 65535) throw Error('端口号无效')
 const origin = 'http://127.0.0.1:' + port
@@ -19,7 +20,7 @@ if (process.argv.includes('--stop')) {
 if (process.argv.includes('--open') || process.argv.includes('--background')) {
   await new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [fileURLToPath(import.meta.url), '--serve'], {
-      detached: true, windowsHide: true, stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+      env: workerEnv(), detached: true, windowsHide: true, stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
     })
     child.once('error', reject)
     child.once('exit', () => reject(Error('无法启动网页版，请检查端口 ' + port + ' 是否被占用。')))
@@ -39,12 +40,15 @@ if (process.argv.includes('--open') || process.argv.includes('--background')) {
   const running = await fetch(origin + '/health', { redirect: 'error', signal: AbortSignal.timeout(1500) })
     .then(res => res.json()).catch(() => null)
   if (running?.app !== 'git-bugfix-web') throw Error('端口已占用，请设置 BUGFIX_WEB_PORT 后重试。')
+  if (logName()) await fetch(origin + '/resume-log', {
+    method: 'POST', headers: { origin }, body: logName(), redirect: 'error', signal: AbortSignal.timeout(1500),
+  }).catch(err => report('resume-log', err))
   console.log('工作台已启动  ' + origin + '/')
 }
 if (process.send) process.send('ready')
 if (process.argv.includes('--open')) {
   const child = spawn('rundll32.exe', ['url.dll,FileProtocolHandler', origin + '/'],
     { windowsHide: true, detached: true, stdio: 'ignore' })
-  child.on('error', () => console.log('请使用浏览器打开上方网址。'))
+  child.on('error', err => { report('browser-launch', err); console.log('请使用浏览器打开上方网址。') })
   child.unref()
 }

@@ -1,3 +1,4 @@
+import {report,browserError} from './lib/errors.js'
 import {createServer} from 'node:http'
 import {execFile} from 'node:child_process'
 import {promisify} from 'node:util'
@@ -16,7 +17,7 @@ const exec=promisify(execFile)
 const base='/api/git-bugfix/'
 export const projectApiVersion=5
 const limit=32*1024*1024
-const types={'react.js':'text/javascript','react-dom.js':'text/javascript','client.js':'text/javascript','index.html':'text/html','theme.css':'text/css','icon.svg':'image/svg+xml'}
+const types={'errors-client.js':'text/javascript','react.js':'text/javascript','react-dom.js':'text/javascript','client.js':'text/javascript','index.html':'text/html','theme.css':'text/css','icon.svg':'image/svg+xml'}
 
 export function sessionFile(root) {
   const hash=createHash('sha256').update(process.platform==='win32'?root.toLowerCase():root).digest('hex')
@@ -159,6 +160,10 @@ export async function serve(root,activate=startActivation,options={}){
     const url=new URL(req.url,origin)
     if(!url.pathname.startsWith(prefix)) return send(403)
     const file=url.pathname.slice(prefix.length)||'index.html'
+    if(file==='client-error' && req.method==='POST' && req.headers.origin===origin){
+      try { browserError(JSON.stringify(await readJsonBody(req))); return send(204) }
+      catch { return send(400) }
+    }
     if(req.method==='GET'){
       if(file==='project') return sendJson(200,{cwd:root,id:defaultId,layout,apiVersion:projectApiVersion,projects:await listProjects()})
       if(file==='projects') return sendJson(200,{ok:true,projects:await listProjects()})
@@ -171,6 +176,7 @@ export async function serve(root,activate=startActivation,options={}){
         const folder=await pickSkill()
         return sendJson(200,{ok:true,cancelled:!folder,folder:folder||''})
       } catch(err) {
+        report('project',err)
         return sendJson(400,{ok:false,error:err?.message||'无法打开文件夹选择框。'})
       } finally { picking=false }
     }
@@ -183,6 +189,7 @@ export async function serve(root,activate=startActivation,options={}){
         const project=await addProject(folder)
         return sendJson(200,{ok:true,cancelled:false,project,projects:await listProjects()})
       } catch(err) {
+        report('project',err)
         return sendJson(400,{ok:false,error:err?.message||'无法打开文件夹。'})
       } finally { picking=false }
     }
@@ -192,6 +199,7 @@ export async function serve(root,activate=startActivation,options={}){
         const project=await addProject(body?.folderPath)
         return sendJson(200,{ok:true,project,projects:await listProjects()})
       } catch(err) {
+        report('project',err)
         return sendJson(400,{ok:false,error:err?.message||'无法添加项目。'})
       }
     }
@@ -201,6 +209,7 @@ export async function serve(root,activate=startActivation,options={}){
         await removeProject(String(body?.id??''))
         return sendJson(200,{ok:true,projects:await listProjects()})
       } catch(err) {
+        report('project',err)
         return sendJson(400,{ok:false,error:err?.message||'无法移除项目。'})
       }
     }
@@ -246,7 +255,7 @@ export async function serve(root,activate=startActivation,options={}){
   }
   const server=createServer((req,res)=>{
     requests++
-    handle(req,res).catch(()=>{if(!res.headersSent)res.writeHead(500);res.end()}).finally(()=>requests--)
+    handle(req,res).catch(err=>{report('worker',err);if(!res.headersSent)res.writeHead(500);res.end()}).finally(()=>requests--)
   })
   server.requestTimeout=60000
   await new Promise((resolve,reject)=>server.once('error',reject).listen(0,'127.0.0.1',resolve))

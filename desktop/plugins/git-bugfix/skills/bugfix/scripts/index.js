@@ -1,3 +1,4 @@
+import {report} from './lib/errors.js'
 /**
  * git-bugfix — Host half.
  *
@@ -87,6 +88,7 @@ export function apply(ctx) {
           const value = await handler({ request, params, body, bytes, facts })
           return jsonResponse(value)
         } catch (error) {
+          report('api',error)
           if (error instanceof FixerError) {
             return jsonResponse({ ok: false, code: error.code, error: error.message }, 400)
           }
@@ -358,6 +360,7 @@ export function apply(ctx) {
           headers: { 'content-type': mime, 'cache-control': 'no-store' },
         })
       } catch (error) {
+        report('attachment',error)
         if (error instanceof FixerError) {
           return jsonResponse({ ok: false, code: error.code, error: error.message }, 400)
         }

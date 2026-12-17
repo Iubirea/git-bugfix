@@ -1,7 +1,9 @@
+import {startLog} from '../../desktop/plugins/git-bugfix/skills/bugfix/scripts/lib/errors.js'
 import {getAsset} from 'node:sea'
 import {mkdir,writeFile,copyFile,chmod} from 'node:fs/promises'
 import {dirname,join} from 'node:path'
 
+if (!process.argv.includes('--stop') && process.argv[3] !== 'close') startLog(process.execPath)
 const mode = process.argv[2] || DEFAULT_MODE
 if (process.argv[2]) process.argv.splice(2,1)
 if (mode === 'cli') await import('../../desktop/plugins/git-bugfix/skills/bugfix/scripts/bugfix.mjs')

@@ -1,3 +1,4 @@
+import {startLog,workerEnv,report} from './lib/errors.js'
 import {spawn} from 'node:child_process'
 import {readFile,unlink,realpath,stat} from 'node:fs/promises'
 import {setTimeout as sleep} from 'node:timers/promises'
@@ -18,7 +19,7 @@ async function session(root,start,upgrade){
       if(!start)return null
       return new Promise((resolve,reject)=>{
         const child=spawn(process.execPath,[fileURLToPath(import.meta.url),'serve',root],{
-          cwd:root,detached:true,windowsHide:true,stdio:['ignore','ignore','ignore','ipc']
+          cwd:root,env:workerEnv(),detached:true,windowsHide:true,stdio:['ignore','ignore','ignore','ipc']
         })
         child.once('error',reject)
         child.once('exit',()=>reject(Error('工作台启动失败，请检查 Git 和目录权限。')))
@@ -60,7 +61,7 @@ function open(url){
   const [app,args]=process.platform==='win32'?['rundll32.exe',['url.dll,FileProtocolHandler',url]]:
     [process.platform==='darwin'?'open':'xdg-open',[url]]
   const child=spawn(app,args,{detached:true,stdio:'ignore',windowsHide:true})
-  child.on('error',()=>console.error('请手动打开上方网址。'))
+  child.on('error',err=>{report('browser-launch',err);console.error('请手动打开上方网址。')})
   child.unref()
 }
 async function main(){
@@ -150,4 +151,5 @@ async function main(){
         error:fix.error,verification:fix.verification,files:fix.files,commit:fix.commitSha}))}))
   }
 }
-main().catch(e=>{if(process.send)process.send({error:e.message});else console.error(e.message);process.exitCode=1})
+if(process.argv[2]!=='close') startLog(import.meta.url)
+main().catch(e=>{report('cli',e);if(process.send)process.send({error:e.message});else console.error(e.message);process.exitCode=1})

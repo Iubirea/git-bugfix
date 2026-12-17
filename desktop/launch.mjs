@@ -1,3 +1,4 @@
+import {startLog,workerEnv,report} from './plugins/git-bugfix/skills/bugfix/scripts/lib/errors.js'
 import {execFileSync} from 'node:child_process'
 import {mkdir,writeFile,stat} from 'node:fs/promises'
 import {homedir} from 'node:os'
@@ -5,7 +6,7 @@ import path from 'node:path'
 import {fileURLToPath} from 'node:url'
 
 const cli=fileURLToPath(new URL('plugins/git-bugfix/skills/bugfix/scripts/bugfix.mjs',import.meta.url))
-const run=(...args)=>execFileSync(process.execPath,[cli,...args],{windowsHide:true,encoding:'utf8'})
+const run=(...args)=>execFileSync(process.execPath,[cli,...args],{windowsHide:true,encoding:'utf8',env:workerEnv()})
 async function demo(){
   const root=path.join(homedir(),'.git-bugfix-desktop','演示商城')
   const git=(...a)=>execFileSync('git',a,{cwd:root,windowsHide:true})
@@ -39,4 +40,5 @@ async function main(){
   console.log('项目目录 '+root)
   console.log(run(mode==='close'?'close':mode.endsWith('url')?'url':'open',root))
 }
-main().catch(e=>{console.error(e.stderr?.toString()||e.message);process.exitCode=1})
+if(process.argv[2]!=='close') startLog(import.meta.url)
+main().catch(e=>{report('desktop',e);console.error(e.stderr?.toString()||e.message);process.exitCode=1})

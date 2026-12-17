@@ -393,6 +393,12 @@ git-bugfix/
 
 当前 Codex 桌面版 / 网页版的功能开发应修改 desktop 中的核心源码或 web 网关，不要直接修改生成的 ZIP 或 upstream 快照来替代当前实现。上游项目为 [dsh-git-bugfix](original/package/README.md)，其版本及运行方式与本项目不同。
 
+### 一键自检与日志
+
+在仓库根目录执行 `node build/smoke.mjs`（需要 Node.js 和 Git）。该命令使用临时项目检查网页启动、项目切换、缺陷导入、Git 操作和日志，不调用付费模型。退出码 0 表示通过，其他值表示失败。
+
+出错后查看启动脚本或程序旁的 `log` 文件夹。按启动时间找到对应的 `年月日时分秒.log`。同秒启动会追加序号。详见[日志排查](docs/OBSERVABILITY.md)和[架构指南](docs/ARCHITECTURE.md)。
+
 ### 回归测试
 
 先安装测试依赖：

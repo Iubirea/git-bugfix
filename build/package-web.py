@@ -14,7 +14,7 @@ with ZipFile(out, 'w', ZIP_DEFLATED, compresslevel=9) as archive:
             archive.write(file, file.name)
     archive.write(root / 'desktop/示例缺陷.csv', '示例缺陷.csv')
     for file in [core / 'LICENSE', core / 'assets/icon.svg', *sorted(scripts.rglob('*'))]:
-        if file.is_file() and file.name != 'index.html':
+        if file.is_file() and 'log' not in file.relative_to(core).parts and file.suffix.lower() != '.log' and file.name != 'index.html':
             archive.write(file, 'runtime/' + file.relative_to(core).as_posix())
 with ZipFile(out) as archive:
     assert archive.testzip() is None

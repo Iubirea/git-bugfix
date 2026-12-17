@@ -17,13 +17,14 @@ const cli = fileURLToPath(new URL('bugfix.mjs', scripts))
 const { resolveRepo } = await import(new URL('lib/git.js', scripts))
 const { sessionFile } = await import(new URL('server.js', scripts))
 const { readProjectsRegistry, writeProjectsRegistry } = await import(new URL('lib/concurrency.js', scripts))
+const { startLog, workerEnv, report, browserError,logName,resumeLog } = await import(new URL('lib/errors.js', scripts))
 const files = new Map([
   ['index.html', [here, 'text/html']],
   ['picker.js', [here, 'text/javascript']],
   ['web.css', [here, 'text/css']],
   ['theme.css', [scripts, 'text/css']],
   ['icon.svg', [new URL('assets/', core), 'image/svg+xml']],
-  ...['react.js', 'react-dom.js', 'client.js'].map(name => [name, [scripts, 'text/javascript']]),
+  ...['errors-client.js', 'react.js', 'react-dom.js', 'client.js'].map(name => [name, [scripts, 'text/javascript']]),
 ])
 
 export async function chooseFolder() {
@@ -61,7 +62,7 @@ export async function projectRoot(value) {
 // when the same project was opened by an earlier version of the workbench.
 async function connect(root, globalConfigDir) {
   const { stdout } = await exec(process.execPath, [cli, 'url', root],
-    { windowsHide: true, encoding: 'utf8', timeout: 60000, env: { ...process.env, GIT_BUGFIX_GLOBAL_DIR: globalConfigDir } })
+    { windowsHide: true, encoding: 'utf8', timeout: 60000, env: { ...workerEnv(), GIT_BUGFIX_GLOBAL_DIR: globalConfigDir } })
   const url = stdout.trim()
   if (!/^http:\/\/127\.0\.0\.1:\d+\/[a-f0-9]{64}\/$/.test(url)) throw Error('项目服务地址无效。')
   const response = await fetch(url + 'project', { redirect: 'error', signal: AbortSignal.timeout(5000) })
@@ -143,6 +144,10 @@ export async function startWeb({ port = 17861, pick = chooseFolder, open = conne
     if (!post && req.method !== 'GET') return fail(405, '请求方式无效。')
     const url = new URL(req.url, origin)
     if (url.origin !== origin) return fail(403, '请求地址无效。')
+    if (post && url.pathname === '/resume-log') {
+      const name = (await readBody(req, 64)).toString('utf8')
+      return send(200, {ok:resumeLog(name)})
+    }
     if (url.pathname === '/health' && !post) return send(200, { app: 'git-bugfix-web' })
     if (url.pathname === '/projects' && !post) {
       const entries = await allProjectEntries()
@@ -158,6 +163,7 @@ export async function startWeb({ port = 17861, pick = chooseFolder, open = conne
         const entries = await allProjectEntries()
         return send(200, { ok: true, roots: entries.filter(item => item.exists).map(item => item.cwd), projects: entries })
       } catch (err) {
+        report('web', err)
         return fail(400, err?.message || '无法移除项目。')
       }
     }
@@ -171,7 +177,7 @@ export async function startWeb({ port = 17861, pick = chooseFolder, open = conne
       if (picking) return fail(409, '请先完成已打开的文件夹选择。')
       picking = true
       try { return send(200, { folder: await pick() }) }
-      catch { return fail(400, '无法打开系统选择框，请粘贴文件夹路径。') }
+      catch (err) { report('picker', err); return fail(400, '无法打开系统选择框，请粘贴文件夹路径。') }
       finally { picking = false }
     }
     if (url.pathname === '/open' && post) {
@@ -183,6 +189,7 @@ export async function startWeb({ port = 17861, pick = chooseFolder, open = conne
         await rememberProject(root)
         return send(200, { cwd: root, href: '/p/' + id + '/' })
       } catch (err) {
+        report('web', err)
         return fail(400, err.stderr?.trim() || (err.code === 'ENOENT' ? '未找到 Git，请先安装 Git。' : err.message))
       }
     }
@@ -199,6 +206,10 @@ export async function startWeb({ port = 17861, pick = chooseFolder, open = conne
       return fail(404, '项目会话已过期，请重新选择项目。')
     }
     const file = (match ? match[2] : url.pathname.slice(1)) || 'index.html'
+    if (post && file === 'client-error') {
+      try { browserError((await readBody(req, 32768)).toString('utf8')); return send(200, {ok:true}) }
+      catch { return fail(400, '日志格式无效。') }
+    }
     if (!post && files.has(file)) {
       const [base, type] = files.get(file)
       const content = await readFile(new URL(file, base))
@@ -219,7 +230,8 @@ export async function startWeb({ port = 17861, pick = chooseFolder, open = conne
       }
       res.writeHead(response.status)
       res.end(content)
-    } catch {
+    } catch (err) {
+      report('proxy', err)
       if (file === 'project') return send(200, { cwd: '' })
       return fail(503, '项目服务已停止，请在左上角重新选择项目。')
     }
@@ -230,7 +242,8 @@ export async function startWeb({ port = 17861, pick = chooseFolder, open = conne
     res.setHeader('X-Content-Type-Options', 'nosniff')
     res.setHeader('Cross-Origin-Resource-Policy', 'same-origin')
     res.setHeader('Content-Security-Policy', "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'none'")
-    handle(req, res).catch(() => {
+    handle(req, res).catch(err => {
+      report('gateway', err)
       if (!res.headersSent) res.writeHead(500)
       res.end()
     })
@@ -239,3 +252,5 @@ export async function startWeb({ port = 17861, pick = chooseFolder, open = conne
   origin = 'http://127.0.0.1:' + server.address().port
   return { server, origin }
 }
+
+export { startLog, workerEnv, report, logName }

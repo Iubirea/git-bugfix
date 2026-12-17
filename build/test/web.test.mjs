@@ -62,6 +62,8 @@ test('从子文件夹启动独立网页，切换与重新选择项目，两个�
   assert.equal(a.cwd, await realpath(first.root))
   const b = await post('/open', '"' + second.root + '"')
   assert.notEqual(a.href, b.href)
+  assert.equal((await fetch(origin + a.href + 'errors-client.js')).status, 200)
+  assert.equal((await post(a.href + 'client-error', JSON.stringify({message:'probe',stack:'    at probe'}))).ok, true)
   const { roots } = await (await fetch(origin + '/projects')).json()
   assert.ok(roots.includes(a.cwd) && roots.includes(b.cwd))
   assert.ok(roots.every(root => path.isAbsolute(root)))

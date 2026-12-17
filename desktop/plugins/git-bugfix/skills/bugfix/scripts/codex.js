@@ -1,3 +1,4 @@
+import {report} from './lib/errors.js'
 import {spawn,execFileSync} from 'node:child_process'
 import {existsSync} from 'node:fs'
 import {mkdtemp,readFile,writeFile,rm} from 'node:fs/promises'
@@ -118,7 +119,7 @@ export function startActivation(spec) {
   const stop = () => ctl.abort()
   spec.signal?.addEventListener('abort',stop,{once:true})
   if (spec.signal?.aborted) stop()
-  const result = run(spec,ctl.signal).catch(e=>({stopReason:'error',diagnostic:e.message}))
+  const result = run(spec,ctl.signal).catch(e=>{report('codex',e);return {stopReason:'error',diagnostic:e.message}})
     .finally(()=>spec.signal?.removeEventListener('abort',stop))
   return {childId:spec.conversation ? spec.conversation.threadId : randomUUID(),name:'Codex CLI · '+spec.label,result,async dispose(){stop();await result}}
 }
@@ -205,7 +206,7 @@ async function runCli(turn){
         try { event=JSON.parse(line) } catch { return }
         if(event?.type==='thread.started' && conversation && /^[a-f0-9-]{36}$/.test(event.thread_id)){
           try { await conversation.onThread(event.thread_id) }
-          catch { onMessage?.('error','无法保存 CLI 会话编号。') }
+          catch (err) { report('thread',err); onMessage?.('error','无法保存 CLI 会话编号。') }
         }
         if(event?.type==='turn.failed') diagnostic=event.error?.message
         if(event?.type==='error' && event.message) onMessage?.('system','CLI 连接出现异常，正在等待结果…')

@@ -6,6 +6,12 @@
 - `original/package/` is the upstream DeepSeek Harness package snapshot, with its own `lib/`, `locale/`, `docs/`, and `test/` directories.
 - `build/test/` contains desktop and shared regression tests. Other `build/` directories, logs, screenshots, and `dist/` packages are generated or verification artifacts; edit the relevant source rather than packaged copies.
 
+## Harness Commands
+
+Run `node build/smoke.mjs` for isolated local checks before full regression.
+Read `docs/ARCHITECTURE.md` before changing entrypoints or module boundaries.
+Use `docs/OBSERVABILITY.md` to locate logs and redact diagnostic excerpts.
+
 ## Build, Test, and Development Commands
 
 Use Node.js 20 or newer and Git. Run commands from the workspace root unless noted.
@@ -30,3 +36,4 @@ Tests use Node's built-in `node:test` and `node:assert/strict`. Name new test fi
 ## Commit & Pull Request Guidelines
 
 This workspace has no project Git history available, so no established commit convention can be verified. Use a short, imperative subject describing the change. Pull requests should explain the problem and solution, list verification commands and results, link related issues, and include screenshots for visible UI changes.
+
