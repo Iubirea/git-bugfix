@@ -1,0 +1,30 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "git-bugfix",
+  "version": "0.4.4",
+  "description": "导入 Excel、CSV、附件或文字缺陷，用 Codex 在独立 Git 工作区逐条修复并审阅差异。",
+  "license": "MIT",
+  "extensions": {
+    "com.openai": {
+      "requires_local_executor": true,
+      "interface": {
+        "displayName": "Git 缺陷修复台",
+        "shortDescription": "导入 Excel、CSV、附件或文字缺陷，用 Codex 在独立 Git 工作区逐条修复并审阅差异。",
+        "longDescription": "打开本地工作台，管理缺陷、补充截图、批量修复并检查变更。使用本机 Codex CLI 和 Git，最终合并由你决定。",
+        "category": "Developer Tools",
+        "capabilities": [
+          "Read",
+          "Write"
+        ],
+        "brandColor": "#2263D5",
+        "composerIcon": "./assets/icon.svg",
+        "logo": "./assets/icon.svg",
+        "defaultPrompt": [
+          "打开当前项目的 Git 缺陷修复台",
+          "查看当前项目的缺陷队列和修复进度",
+          "导入缺陷表，先让我核对列表"
+        ]
+      }
+    }
+  }
+}

@@ -1,0 +1,18 @@
+.skills-picker{position:relative}
+.skill-heading,.skill-tools,.skill-toggle,.skills-picker label{display:flex;align-items:center;gap:6px}
+.skill-heading,.skill-toggle{justify-content:space-between}
+.skill-toggle span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.skill-toggle,.skills-picker label{cursor:pointer}
+.skills-picker input[type=checkbox]{margin:0;accent-color:#205aca}
+.skill-box{background:#fff;padding:10px;border:1px solid #ccd8ea;box-shadow:0 6px 16px #283b5014;border-radius:10px}
+.skill-options{max-height:min(245px,30vh);overflow:auto;margin:6px 0 10px}
+.skill-source{padding:6px 7px;background:#f0f5fd;font-size:12px;font-weight:600;color:#305386}
+.skill-options label{padding:5px 7px;overflow-wrap:anywhere}
+.skill-options label:hover{background:#eef7ff}
+.skill-tools input{padding:6px 8px;min-width:0;flex:1;border:1px solid #d1dce9;border-radius:6px}
+.skill-tools button{color:#205aca;background:none;border:0;cursor:pointer}
+.skill-box>.bf-btn{width:100%}
+.bf-settings-panel>.bf-settings-grid{grid-template-columns:repeat(auto-fit,minmax(min(282px,100%),1fr))}
+.bf-settings-panel>.bf-settings-actions{position:sticky;bottom:0;padding:6px 0;background:#f8fafe;z-index:1}
+.bf-settings-panel{gap:10px}
+.bf-bug{background:white}

@@ -1,0 +1,160 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import cp from 'node:child_process'
+import {syncBuiltinESMExports} from 'node:module'
+import {readFileSync} from 'node:fs'
+import {mkdir,writeFile} from 'node:fs/promises'
+import path from 'node:path'
+import {makeTempRepo} from './helpers.mjs'
+import {serve} from '../../desktop/plugins/git-bugfix/skills/bugfix/scripts/server.js'
+import {startActivation,listCodexModels,cliEnv} from '../../desktop/plugins/git-bugfix/skills/bugfix/scripts/codex.js'
+
+test('修复和只读问答直接运行 codex exec，按需续聊并记录公开消息',async()=>{
+ const spawn=cp.spawn
+ const id='01a283be-4466-70b1-8874-018c1658b8be'
+ try {
+   for(const readOnly of [false,true]){
+     const events=[]
+     cp.spawn=(bin,args,opts)=>{
+       assert.equal(args[0],'exec')
+       assert.ok(args.includes('--json'))
+       assert.ok(!args.includes('--ephemeral'))
+       assert.ok(args.includes(readOnly?'read-only':'workspace-write'))
+       if(readOnly) assert.deepEqual(args.slice(-3),['resume',id,'-'])
+       else assert.ok(!args.includes('resume'))
+       return spawn(process.execPath,['-e',[
+         "const emit=item=>console.log(JSON.stringify({type:'item.completed',item}))",
+         "console.log(JSON.stringify({type:'thread.started',thread_id:process.argv[1]}))",
+         "emit({type:'reasoning',text:'private'})",
+         "console.log(JSON.stringify({type:'item.started',item:{id:'cmd',type:'command_execution',command:'git status'}}))",
+         "emit({id:'cmd',type:'command_execution',exit_code:0,aggregated_output:'private'})",
+         "emit({type:'agent_message',text:process.argv[2]})",
+         "process.stdin.resume()",
+       ].join('\n'),id,JSON.stringify(readOnly?{reply:'收到'}:{status:'fixed'})],opts)
+     }
+     syncBuiltinESMExports()
+     const task=startActivation({cwd:process.cwd(),prompt:[{text:'测试消息'}],
+       outputSchema:{properties:readOnly?{reply:{}}:{status:{}}},
+       conversation:{id:'a',threadId:readOnly?id:'',title:'缺陷修复 #783',onThread:async id=>events.push(['thread',id])},
+       onMessage:(role,text,id)=>events.push([role,text,id])})
+     const result=await task.result
+     await task.dispose()
+     assert.equal(result.stopReason,'completed',result.diagnostic)
+     assert.deepEqual(events.map(row=>row[0]),['cli','prompt','thread','tool','system','tool-end','assistant'])
+     assert.equal(events[3][2],'cmd')
+     assert.equal(events[5][2],'cmd')
+     assert.match(events[1][1],/测试消息/)
+     assert.equal(events[2][1],id)
+     assert.ok(!JSON.stringify(events).includes('private'))
+   }
+ }finally{cp.spawn=spawn;syncBuiltinESMExports()}
+})
+
+test('Windows 独立 CLI 使用自身的沙箱，桌面运行时和父进程保持原设置',{skip:process.platform!=='win32'},()=>{
+ const old=process.env.CODEX_WINDOWS_REGISTERED_CORE
+ try{
+   process.env.CODEX_WINDOWS_REGISTERED_CORE='1'
+   const standalone=cliEnv('C:/tools/npm/codex.exe')
+   assert.equal(standalone.CODEX_WINDOWS_REGISTERED_CORE,undefined)
+   assert.equal(standalone.CODEX_WINDOWS_SANDBOX_PACKAGE_FAMILY,process.env.CODEX_WINDOWS_SANDBOX_PACKAGE_FAMILY)
+   assert.equal(cliEnv('C:/Program Files/WindowsApps/OpenAI.Codex/app/resources/codex.exe').CODEX_WINDOWS_REGISTERED_CORE,'1')
+   assert.equal(process.env.CODEX_WINDOWS_REGISTERED_CORE,'1')
+ }finally{
+   if(old===undefined)delete process.env.CODEX_WINDOWS_REGISTERED_CORE
+   else process.env.CODEX_WINDOWS_REGISTERED_CORE=old
+ }
+})
+test('CLI 接口使用标准输入、受限沙箱和严格结果结构，模拟模型进程',async()=>{
+ const spawn=cp.spawn
+ let tested=0
+ try{
+   cp.spawn=(bin,args,opts)=>{
+     assert.equal(args[0],'exec')
+     assert.equal(opts.env.CODEX_HOME,path.resolve(process.env.CODEX_HOME || path.join(process.env.USERPROFILE || process.env.HOME,'.codex')))
+     if(!tested)assert.equal(args.includes('--model'),false)
+     else assert.deepEqual(args.slice(args.indexOf('--model'),args.indexOf('--model')+2),['--model','demo-model'])
+     assert.equal(args.at(-1),'-')
+     assert.ok(args.includes('workspace-write'))
+     assert.ok(args.includes('sandbox_workspace_write.network_access=false'))
+     assert.ok(!args.includes('--dangerously-bypass-approvals-and-sandbox'))
+     if(process.platform==='win32')assert.equal(opts.env.CODEX_WINDOWS_REGISTERED_CORE,cliEnv(bin).CODEX_WINDOWS_REGISTERED_CORE)
+     const schema=JSON.parse(readFileSync(args[args.indexOf('--output-schema')+1],'utf8'))
+     assert.deepEqual(schema.required,['status','detail'])
+     tested++
+     return spawn(process.execPath,['-e',`let text='';process.stdin.setEncoding('utf8');process.stdin.on('data',s=>text+=s);process.stdin.on('end',()=>require('fs').writeFileSync(process.argv[1],JSON.stringify({status:'fixed',detail:text})))`,args[args.indexOf('--output-last-message')+1]],opts)
+   }
+   syncBuiltinESMExports()
+   const a=startActivation({cwd:process.cwd(),prompt:[{text:'中文测试 &'}],outputSchema:{properties:{status:{},detail:{}}}})
+   const result=await a.result
+   assert.equal(tested,1,result.diagnostic)
+   assert.match(result.structured.detail,/中文测试 &/)
+   await a.dispose()
+   const other=startActivation({cwd:process.cwd(),codexModel:'demo-model',prompt:[{text:'test'}],outputSchema:{properties:{status:{},detail:{}}}})
+   assert.equal((await other.result).stopReason,'completed')
+   assert.equal(tested,2)
+   await other.dispose()
+ }finally{cp.spawn=spawn;syncBuiltinESMExports()}
+})
+test('读取 CLI 分页目录，过滤隐藏项和私密字段，优先配置文件中的模型',async()=>{
+ const spawn=cp.spawn
+ try{
+   cp.spawn=(bin,args,opts)=>{
+     assert.equal(args[0],'app-server')
+     assert.ok(opts.env.CODEX_HOME)
+     return spawn(process.execPath,['-e',`
+       require('node:readline').createInterface({input:process.stdin}).on('line',line=>{
+         const {id,method,params}=JSON.parse(line)
+         if(!id)return
+         let result={}
+         if(method==='account/read')result={account:{email:'private'}}
+         if(method==='config/read')result={config:{model:'second',secret:'private'}}
+         if(method==='model/list')result=params.cursor?
+           {data:[{id:'item2',model:'second',displayName:'模型二'}]}:
+           {data:[{model:'first',isDefault:true},{model:'hidden',hidden:true}],nextCursor:'more'}
+         console.log(JSON.stringify({id,result}))
+       })`],opts)
+   }
+   syncBuiltinESMExports()
+   assert.deepEqual(await listCodexModels(process.cwd()),{defaultModel:'second',models:[{id:'first',name:'first'},{id:'second',name:'模型二'}]})
+ }finally{cp.spawn=spawn;syncBuiltinESMExports()}
+})
+test('使用全部技能传递项目与全局目录，重启后保留组合',async()=>{
+ const repo=await makeTempRepo()
+ let url,seen
+ const run=async()=>{
+  const s=await serve(repo.root,spec=>{
+    if(!spec.outputSchema.properties.brief)seen=spec.prompt[0].text
+    return {result:Promise.resolve({structured:spec.outputSchema.properties.brief?{brief:'测试'}:{status:'needs_confirmation',detail:'补充'}}),dispose:async()=>{}}
+  })
+  url=s.url
+ }
+ const api=async(name,body)=>{
+  const res=await fetch(url+'api/git-bugfix/'+name,body?{method:'POST',body:JSON.stringify(body)}:{})
+  const data=await res.json()
+  assert.equal(res.status,200,data.error)
+  return data.state
+ }
+ const stop=async()=>{await fetch(url+'shutdown',{method:'POST'});await new Promise(r=>setTimeout(r,300))}
+ try{
+  const d=path.join(repo.root,'.codex','skills','x')
+  await mkdir(d,{recursive:true})
+  const file=path.join(d,'SKILL.md')
+  await writeFile(file,'---\nname: project-task\n---\nSAMPLE BODY')
+  await run()
+  const initial=await api('state')
+  await api('settings',{baseBranch:initial.repo.branch,skillPaths:[file],useAllSkills:true})
+  await stop()
+  await run()
+  const state=await api('import-text',{content:'工作台测试'})
+  assert.equal(state.settings.useAllSkills,true)
+  assert.deepEqual(state.settings.skillPaths,[file])
+  await api('fix',{key:state.bugs[0].key})
+  for(let i=0;i<25;i++){
+   if((await api('state')).counts.question)break
+   await new Promise(r=>setTimeout(r,250))
+  }
+  assert.ok(seen.includes('project-task'))
+  assert.ok(seen.includes('global-agents')&&seen.includes('global-codex'))
+  assert.ok(!seen.includes('SAMPLE BODY'))
+ }finally{if(url)await stop();await repo.dispose()}
+})
