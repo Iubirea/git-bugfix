@@ -227,7 +227,7 @@ test('两个对话并发写入独立 worktree，串行提交到本地基线，�
 
 test('基线有未提交内容时保留任务提交，继续修改后仍可手动审查合并', async t => {
   let value = '第一版'
-  const { record, add, git, send, root, fixer, request } = await taskFixture(t, async spec => {
+  const { add, git, send, root, fixer, request } = await taskFixture(t, async spec => {
     await writeFile(path.join(spec.cwd, 'README.md'), value)
   })
   const bug = add('更新说明')
@@ -236,7 +236,7 @@ test('基线有未提交内容时保留任务提交，继续修改后仍可手�
   assert.equal(bug.fix.status, 'pending', bug.fix.error)
   assert.equal(await readFile(path.join(root, 'README.md'), 'utf8'), '本地修改')
   assert.equal(await git('rev-list', '--count', 'main'), '1')
-  record.settings.autoApply = false
+  await fixer.updateSettings(request, { autoApply: false })
   value = '第二版'
   await send(bug, '继续完善')
   assert.equal(bug.fix.status, 'done', bug.fix.error)

@@ -10,7 +10,7 @@ import { randomUUID } from 'node:crypto'
 import { unlinkSync } from 'node:fs'
 import { mkdir, readFile, readdir, rename, stat, unlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
-import { clampParallel } from './state.js'
+import { clampParallel, normalizeDiagnoseMode, normalizeSubagentProvider } from './state.js'
 
 const MUTEX_STALE_MS = 5000
 const SLOT_POLL_MS = 150
@@ -51,6 +51,45 @@ function delay(ms, signal) {
       resolve()
     }
     signal?.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
+// Only these fields may cross repository boundaries.
+export function repairSettings(source) {
+  return {
+    autoApply: source.autoApply !== false,
+    verify: source.verify === true,
+    codexModel: typeof source.codexModel === 'string' ? source.codexModel : '',
+    diagnoseMode: normalizeDiagnoseMode(source.diagnoseMode),
+    commitTemplate: typeof source.commitTemplate === 'string' ? source.commitTemplate : '',
+    subagentProvider: normalizeSubagentProvider(source.subagentProvider ?? 'codex'),
+  }
+}
+
+export async function syncRepairSettings(limiter, seed, patch = {}) {
+  const file = path.join(limiter.configDir, 'repair-settings.json')
+  async function read() {
+    try {
+      const data = JSON.parse(await readFile(file, 'utf8'))
+      if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('全局修复设置格式错误')
+      return repairSettings(data)
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error
+      return null
+    }
+  }
+  const editing = Object.keys(patch).length > 0
+  if (!editing) {
+    const current = await read()
+    if (current) return current
+  }
+  // Re-read under the shared lock so concurrent workers cannot lose edits.
+  return limiter.withMutex(async () => {
+    const current = await read()
+    if (current && !editing) return current
+    const next = repairSettings({ ...(current ?? seed), ...patch })
+    await atomicWriteJson(file, next)
+    return next
   })
 }
 

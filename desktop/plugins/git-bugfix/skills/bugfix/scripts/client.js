@@ -1663,7 +1663,7 @@
               Array.isArray(projects) && projects.length > 0 && h('div', { className: 'bf-setting-row' },
                 h('div', { className: 'bf-setting-info' },
                   h('label', { className: 'bf-setting-label', htmlFor: 'bf-setting-project' }, '当前项目'),
-                  h('div', { className: 'bf-setting-desc' }, '切换要配置的项目；「并行数」对所有项目生效，其余设置按项目独立保存。'),
+                  h('div', { className: 'bf-setting-desc' }, '基线分支和技能选择按项目保存。其他修复设置和默认访问权限由所有项目共用，已有会话保留原权限。'),
                 ),
                 h('div', { className: 'bf-setting-control' },
                   h('select', {
@@ -1731,7 +1731,7 @@
                     checked: autoApply,
                     disabled: busy,
                     ariaLabel: t('settings.autoApply'),
-                    onChange: next => onSave(next && currentBranchName ? { autoApply: true, baseBranch: currentBranchName } : { autoApply: next }),
+                    onChange: next => onSave({ autoApply: next }),
                   }),
                 ),
               ),

@@ -64,6 +64,8 @@ import {
 import { importSkillFromBytes, importSkillFromFolder, readSkillBody } from './skills.js'
 import {
   GlobalSlotLimiter,
+  repairSettings,
+  syncRepairSettings,
   readGlobalParallel,
   readGlobalChatAccess,
   writeGlobalChatAccess,
@@ -785,6 +787,7 @@ export class Fixer {
     this.logger = ctx.logger
     this.autoBrief = autoBrief !== false
     this.globalConfigDir = globalConfigDir ?? ctx?.globalConfigDir ?? null
+    this.sharedRepairSettings = null
     this.globalParallel = null
     this.slotLimiter = new GlobalSlotLimiter({
       configDir: this.globalConfigDir,
@@ -1003,7 +1006,16 @@ export class Fixer {
     if (resolved.record === undefined) throw new FixerError('not-git-repository', '当前工作目录不是 Git 仓库，无法使用缺陷自动修复。请先在一个 Git 仓库的会话中打开这个页签。')
     await this.syncGlobalParallel(resolved.record)
     if (this.globalConfigDir) resolved.record.settings.chatAccess = await readGlobalChatAccess(this.globalConfigDir)
-    return resolved.record
+    const record = resolved.record
+    // A different project must not change the commit policy mid-fix.
+    const idle = () => !record.batch.running && !hasActiveFixes(record) && !record.merge
+    if (idle()) {
+      const shared = this.globalConfigDir
+        ? await syncRepairSettings(this.slotLimiter, record.settings)
+        : (this.sharedRepairSettings ??= repairSettings(record.settings))
+      if (idle()) Object.assign(record.settings, shared)
+    }
+    return record
   }
 
   /**
@@ -1922,21 +1934,28 @@ export class Fixer {
       if (requested !== record.settings.baseBranch) record.repoBrief = null
       record.settings.baseBranch = requested
     }
+    const patch = {}
     if (change.commitTemplate !== undefined) {
       const template = typeof change.commitTemplate === 'string' ? change.commitTemplate : ''
       if (template.length > 2000) throw new FixerError('invalid-template', '提交注释模板不能超过 2000 个字符')
-      record.settings.commitTemplate = template
+      patch.commitTemplate = template
     }
     if (change.parallel !== undefined) record.settings.parallel = await this.setGlobalParallel(change.parallel)
     if (change.chatAccess !== undefined) {
       if (this.globalConfigDir) await writeGlobalChatAccess(this.globalConfigDir, change.chatAccess)
       record.settings.chatAccess = change.chatAccess
     }
-    if (change.codexModel !== undefined) record.settings.codexModel = change.codexModel
-    if (change.verify !== undefined) record.settings.verify = change.verify === true
-    if (change.autoApply !== undefined) record.settings.autoApply = change.autoApply === true
-    if (change.diagnoseMode !== undefined) record.settings.diagnoseMode = normalizeDiagnoseMode(change.diagnoseMode)
-    if (change.subagentProvider !== undefined) record.settings.subagentProvider = normalizeSubagentProvider(change.subagentProvider)
+    if (change.codexModel !== undefined) patch.codexModel = change.codexModel
+    if (change.verify !== undefined) patch.verify = change.verify === true
+    if (change.autoApply !== undefined) patch.autoApply = change.autoApply === true
+    if (change.diagnoseMode !== undefined) patch.diagnoseMode = normalizeDiagnoseMode(change.diagnoseMode)
+    if (change.subagentProvider !== undefined) patch.subagentProvider = normalizeSubagentProvider(change.subagentProvider)
+    if (Object.keys(patch).length) {
+      const shared = this.globalConfigDir
+        ? await syncRepairSettings(this.slotLimiter, record.settings, patch)
+        : (this.sharedRepairSettings = repairSettings({ ...this.sharedRepairSettings, ...patch }))
+      Object.assign(record.settings, shared)
+    }
     if(Array.isArray(change.skillPaths)){
       const selected=new Set(change.skillPaths)
       record.settings.skillPaths=record.skills.filter(s=>selected.has(s.path)).map(s=>s.path)
