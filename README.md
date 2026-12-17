@@ -58,7 +58,7 @@
 | Codex CLI | 推荐安装最新版，完成账号登录；桌面插件的安装器还要求 CLI 支持 plugin 子命令 |
 | 浏览器 | 用于打开本机工作台，推荐 Edge / Chrome 等现代浏览器 |
 | ChatGPT / Codex 桌面客户端 | 仅通过客户端技能入口使用时需要；直接打开工作台或独立网页版无需客户端 |
-| Python 3 | 仅生成教程或打包时需要 |
+| Python 3 | 仅重新生成教程时需要 |
 
 打开 PowerShell，检查环境并登录：
 
@@ -423,26 +423,19 @@ npm run check
 npm test
 ```
 
-### 生成发布包
+### 使用 package.bat 一键打包
 
-从仓库根目录运行（需要 Python 3）：
+1. 在 Windows x64 上安装 Node.js 26.x（建议使用 26.5.0）及 npm。请保留完整仓库目录，确保 npm 可以联网下载依赖。
+2. 双击仓库根目录的 `package.bat`，或在该目录的 PowerShell 中运行 `.\package.bat`。
+3. 按下一个数字键选择版本。每次只生成一个版本，按 `0` 退出。
 
-```powershell
-New-Item -ItemType Directory -Force dist
-python build/package.py
-python build/package-web.py
-```
+| 按键 | 版本 | 输出文件 |
+| --- | --- | --- |
+| 1 | Windows 一键安装版 | `dist/Git-Bugfix-<版本号>-Setup.exe` |
+| 2 | 免安装网页版 | `dist/Git-Bugfix-<版本号>-Portable.exe` |
+| 3 | Codex 插件导入版 | `dist/Git-Bugfix-<版本号>-Plugin.zip` |
 
-| 产物 | 用途 |
-| --- | --- |
-| `dist/Git-Bugfix-0.4.4-Windows.zip` | Windows 完整包（安装器、工作台、插件和教程） |
-| `dist/Git-Bugfix-0.4.4-Plugin.zip` | 插件包，仅供支持兼容插件 ZIP 导入入口的客户端使用 |
-| `dist/Git-Bugfix-Web-Windows.zip` | 独立网页版及运行时，不包含插件安装器 |
-| `dist/Git-Bugfix-新手图文教程.html` | 离线图文教程 |
-
-桌面包版本号由插件清单自动读取。网页打包脚本要求 `desktop/示例缺陷.csv` 存在，并会把它放入 ZIP；若希望桌面完整包支持演示，也应先准备该文件。桌面打包可能覆盖同名产物，并在 build 下提取一个用于验证的版本副本。
-
-**未随仓库提交的本地资源：** CSV/XLSX 测试数据、独立截图、ZIP 等打包产物被 .gitignore 排除。使用上文的 CSV 示例重建演示数据；重新生成图文教程（`python build/guide.py`）前，应准备脚本引用的 build 目录截图。仓库内既有 HTML 教程可直接阅读，无需重新生成。
+版本号取自插件清单。看到“打包成功”后，打开仓库根目录下的 `dist` 查看文件。再次打包会替换同名文件，请先备份需要保留的旧版本。若打包失败，请根据窗口提示检查 Node.js 版本、npm 网络连接及文件占用情况。失败时目录中可能仍有上次生成的文件。
 
 ## 常见问题
 
