@@ -191,17 +191,21 @@ async function runCli(turn){
       ...(conversation?.threadId?['resume',conversation.threadId]:[]),'-']
     signal.throwIfAborted()
     onMessage?.('cli',[bin,...args].map(s=>/[\s"]/.test(s)?JSON.stringify(s):s).join(' '))
-    let saved,answer,diagnostic=''
+    let answer,diagnostic=''
     await new Promise((resolve,reject)=>{
       const child=spawn(bin,args,{cwd,env:cliEnv(bin),windowsHide:true,signal,stdio:['pipe','pipe','pipe']})
       if (!turn.sent) onMessage?.('prompt',input)
       turn.sent=true
-      createInterface({input:child.stdout,crlfDelay:Infinity}).on('line',line=>{
+      // One stdout chunk can contain the thread ID and subsequent tool events.
+      // Finish saving the ID before dispatching any later event in that chunk.
+      let events=Promise.resolve()
+      async function dispatch(line){
         if(signal.aborted) return
         let event
         try { event=JSON.parse(line) } catch { return }
         if(event?.type==='thread.started' && conversation && /^[a-f0-9-]{36}$/.test(event.thread_id)){
-          saved=Promise.resolve().then(()=>conversation.onThread(event.thread_id)).catch(()=>onMessage?.('error','无法保存 CLI 会话编号。'))
+          try { await conversation.onThread(event.thread_id) }
+          catch { onMessage?.('error','无法保存 CLI 会话编号。') }
         }
         if(event?.type==='turn.failed') diagnostic=event.error?.message
         if(event?.type==='error' && event.message) onMessage?.('system','CLI 连接出现异常，正在等待结果…')
@@ -215,6 +219,10 @@ async function runCli(turn){
         }
         const message=publicMessage(event)
         if(message) onMessage?.(...message,item.id)
+      }
+      createInterface({input:child.stdout,crlfDelay:Infinity}).on('line',line=>{
+        events=events.then(()=>dispatch(line))
+        events.catch(reject)
       })
       // Do not expose stderr or raw provider errors, which may contain credentials.
       let hint=''
@@ -229,16 +237,15 @@ async function runCli(turn){
       child.once('close',()=>clearTimeout(startup))
       child.once('error',error=>{if (!signal.aborted) reject(error)})
       child.stdin.on('error',()=>{})
-      child.once('close',code=>{
+      child.once('close',code=>events.then(()=>{
         if(signal.aborted) return reject(signal.reason)
         if(code===0 && !diagnostic) return resolve()
         const reason=hint || (/401|unauthorized/i.test(diagnostic) ? '登录失效，请运行 codex login。'
           : /429|quota/i.test(diagnostic) ? '请检查额度或稍后重试。' : '请检查 CLI 版本、模型和网络。')
         reject(Error('Codex CLI 调用失败'+(code==null?'':'（退出码 '+code+'）')+'，'+reason))
-      })
+      },reject))
       child.stdin.end(input)
     })
-    await saved
     const last=(await readFile(output,'utf8').catch(()=>'')) || answer
     if (!last?.trim()) throw Error('Codex CLI 未返回结果。')
     try { return JSON.parse(last) } catch { throw Error('Codex CLI 返回的报告不是有效 JSON。') }

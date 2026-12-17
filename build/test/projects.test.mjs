@@ -34,20 +34,40 @@ test('跨项目并发修复严格受全局「并行数」约束（同进程与�
   const repoA = await makeTempRepo()
   const repoB = await makeTempRepo()
   const globalDir = await mkdtemp(path.join(os.tmpdir(), 'git-bugfix-global-'))
+  // startSingle returns before the final store save and slot release.
+  const tasks = []
+  class TrackedFixer extends Fixer {
+    runSingle(...args) {
+      const task = super.runSingle(...args)
+      tasks.push(task)
+      return task
+    }
+  }
+  let draining = false
+  async function finishTasks() {
+    draining = true
+    for (const release of releaseQueue.splice(0)) release()
+    const results = await Promise.allSettled(tasks)
+    for (const result of results) if (result.status === 'rejected') throw result.reason
+  }
   t.after(async () => {
-    await repoA.dispose()
-    await repoB.dispose()
-    await rm(globalDir, { recursive: true, force: true })
+    try {
+      await finishTasks()
+    } finally {
+      await Promise.all([repoA.dispose(), repoB.dispose(), rm(globalDir, { recursive: true, force: true })])
+    }
   })
 
   // 1) 同进程两项目，并行数 = 1
+  let started = 0
   let active = 0
   let maxActive = 0
   const releaseQueue = []
   const activate = spec => {
+    started += 1
     active += 1
     if (active > maxActive) maxActive = active
-    const gate = new Promise(resolve => releaseQueue.push(resolve))
+    const gate = draining ? Promise.resolve() : new Promise(resolve => releaseQueue.push(resolve))
     return {
       result: (async () => {
         await gate
@@ -63,7 +83,7 @@ test('跨项目并发修复严格受全局「并行数」约束（同进程与�
 
   const ctx = fakeContext(activate, globalDir)
   const store = new RepoStore({ ctx, logger: ctx.logger })
-  const fixer = new Fixer({ ctx, store, autoBrief: false, globalConfigDir: globalDir })
+  const fixer = new TrackedFixer({ ctx, store, autoBrief: false, globalConfigDir: globalDir })
 
   const reqA = { sessionId: 's1', cwd: repoA.root }
   const reqB = { sessionId: 's1', cwd: repoB.root }
@@ -89,18 +109,15 @@ test('跨项目并发修复严格受全局「并行数」约束（同进程与�
   assert.equal(maxActive, 1)
 
   releaseQueue.shift()()
-  await waitFor(async () => {
-    const a = await fixer.getState(reqA)
-    const b = await fixer.getState(reqB)
-    return a.counts.running === 0 && a.counts.preparing === 0 && b.counts.running === 0 && b.counts.preparing === 0
-  })
+  await Promise.all(tasks)
+  assert.equal(started, 2)
 
   // 2) 跨进程（两个独立 Fixer 共享 globalDir），并行数 = 2，启动 4 个任务
   active = 0
   maxActive = 0
   const ctx2 = fakeContext(activate, globalDir)
   const store2 = new RepoStore({ ctx: ctx2, logger: ctx2.logger })
-  const fixer2 = new Fixer({ ctx: ctx2, store: store2, autoBrief: false, globalConfigDir: globalDir })
+  const fixer2 = new TrackedFixer({ ctx: ctx2, store: store2, autoBrief: false, globalConfigDir: globalDir })
 
   await fixer.updateSettings(reqA, { parallel: 2 })
   assert.equal((await fixer2.getState(reqB)).settings.parallel, 2, '跨进程项目 B 应同步全局并行数为 2')
@@ -120,15 +137,10 @@ test('跨项目并发修复严格受全局「并行数」约束（同进程与�
   assert.equal(active, 2, '并行数为 2 时跨进程所有项目合计最多 2 个同时运行')
   assert.equal(maxActive, 2)
 
-  while (releaseQueue.length > 0 || active > 0) {
-    const next = releaseQueue.shift()
-    if (next) next()
-    await delay(50)
-    assert.ok(maxActive <= 2, `最大并发不应超过 2，实际 ${maxActive}`)
-    const sa = await fixer.getState(reqA)
-    const sb = await fixer2.getState(reqB)
-    if (sa.counts.running === 0 && sa.counts.preparing === 0 && sb.counts.running === 0 && sb.counts.preparing === 0 && releaseQueue.length === 0) break
-  }
+  // Queued jobs may not have reached activate yet when the first pair finishes.
+  await finishTasks()
+  assert.equal(started, 6)
+  assert.equal(active, 0)
   assert.equal(maxActive, 2)
 })
 

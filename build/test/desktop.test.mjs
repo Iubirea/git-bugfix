@@ -23,19 +23,21 @@ test('修复和只读问答直接运行 codex exec，按需续聊并记录公开
        if(readOnly) assert.deepEqual(args.slice(-3),['resume',id,'-'])
        else assert.ok(!args.includes('resume'))
        return spawn(process.execPath,['-e',[
-         "const emit=item=>console.log(JSON.stringify({type:'item.completed',item}))",
-         "console.log(JSON.stringify({type:'thread.started',thread_id:process.argv[1]}))",
+         "const batch=[]",
+         "const emit=item=>batch.push(JSON.stringify({type:'item.completed',item}))",
+         "batch.push(JSON.stringify({type:'thread.started',thread_id:process.argv[1]}))",
          "emit({type:'reasoning',text:'private'})",
-         "console.log(JSON.stringify({type:'item.started',item:{id:'cmd',type:'command_execution',command:'git status'}}))",
+         "batch.push(JSON.stringify({type:'item.started',item:{id:'cmd',type:'command_execution',command:'git status'}}))",
          "emit({id:'cmd',type:'command_execution',exit_code:0,aggregated_output:'private'})",
          "emit({type:'agent_message',text:process.argv[2]})",
+         "process.stdout.write(batch.join('\\n')+'\\n')",
          "process.stdin.resume()",
        ].join('\n'),id,JSON.stringify(readOnly?{reply:'收到'}:{status:'fixed'})],opts)
      }
      syncBuiltinESMExports()
      const task=startActivation({cwd:process.cwd(),prompt:[{text:'测试消息'}],
        outputSchema:{properties:readOnly?{reply:{}}:{status:{}}},
-       conversation:{id:'a',threadId:readOnly?id:'',title:'缺陷修复 #783',onThread:async id=>events.push(['thread',id])},
+       conversation:{id:'a',threadId:readOnly?id:'',title:'缺陷修复 #783',onThread:async id=>{await new Promise(resolve=>setImmediate(resolve));events.push(['thread',id])}},
        onMessage:(role,text,id)=>events.push([role,text,id])})
      const result=await task.result
      await task.dispose()
