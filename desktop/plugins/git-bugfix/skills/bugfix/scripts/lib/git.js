@@ -9,7 +9,8 @@
  */
 
 import { execFile } from 'node:child_process'
-import { readFile } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import { lstat, readFile, readlink } from 'node:fs/promises'
 import path from 'node:path'
 import { resolvePluginPath } from './paths.js'
 
@@ -446,6 +447,44 @@ async function countLines(file) {
   }
 }
 
+// Only fingerprint paths already dirty after checkout. Comparing contents
+// catches edits with identical line counts and ignores timestamp-only changes.
+async function checkoutFingerprint(file) {
+  try {
+    const stat = await lstat(file)
+    const hash = createHash('sha256').update(String(stat.mode))
+    if (stat.isSymbolicLink()) return hash.update(await readlink(file)).digest('hex')
+    if (stat.isFile()) return hash.update(await readFile(file)).digest('hex')
+  } catch (error) {
+    if (error.code === 'ENOENT') return 'missing'
+  }
+  return null
+}
+
+export async function checkoutBaseline(cwd, signal) {
+  const { entries } = await worktreeStatus(cwd, signal)
+  const baseline = []
+  for (const entry of entries) {
+    const digest = await checkoutFingerprint(path.join(cwd, entry.path))
+    if (digest) baseline.push([entry.path, digest])
+  }
+  return baseline
+}
+
+export async function repairFiles(fix, declaredFiles = []) {
+  const files = await changedFiles(fix.worktree, fix.baseSha)
+  const declared = new Set(declaredFiles.map(file => path.normalize(file).split(path.sep).join('/')))
+  for (const file of fix.files) if (file.declared) declared.add(file.path)
+  const baseline = new Map(fix.checkoutBaseline)
+  for (const file of files) {
+    if (declared.has(file.path)) file.declared = true
+    if (baseline.has(file.path) && baseline.get(file.path) === await checkoutFingerprint(path.join(fix.worktree, file.path))) {
+      file.preExisting = true
+    }
+  }
+  return files
+}
+
 /**
  * Summarize a fix's changed files with line counts.
  * @param {string} cwd - worktree path.
@@ -589,18 +628,71 @@ export async function fileDiff(cwd, baseSha, headSha, file, signal) {
   }
 }
 
+const EXCLUDED_BIN_EXT = /\.(dll|pdb|exe|cache|obj|ilk|exp|lib|winmd|pri|nupkg|snupkg|deps\.json|runtimeconfig\.json|vshost\.exe|vshost\.exe\.manifest)$/i
+
 /**
- * Commit changes inside the task worktree. Amend only an unmerged task commit.
+ * Check whether a worktree-relative path is a build artifact (e.g. dll/pdb/exe under bin/ or obj/)
+ * that should not be committed as part of a defect fix.
+ * @param {string} filePath - worktree-relative path.
+ * @param {{ untracked?: boolean }} [options] - file status hints.
+ * @returns {boolean} true when the file should be skipped during commit.
+ */
+export function isExcludedBuildFile(filePath, { untracked = false } = {}) {
+  const normalized = String(filePath ?? '').replace(/\\/g, '/')
+  if (/(^|\/)obj\//i.test(normalized)) return true
+  if (/(^|\/)bin\//i.test(normalized)) {
+    if (EXCLUDED_BIN_EXT.test(normalized)) return true
+    if (untracked && (/(^|\/)bin\/(Debug|Release)\//i.test(normalized) || /(^|\/)运行目录\((Debug|Release)\)\/.*\/bin\//i.test(normalized))) {
+      return true
+    }
+  }
+  return false
+}
+
+/**
+ * Commit changes inside the task worktree, excluding build artifacts (such as bin/*.dll).
+ * Amend only an unmerged task commit.
  * @param {string} cwd - worktree path.
  * @param {string} message - commit message.
  * @param {AbortSignal} [signal] - caller cancellation.
- * @returns {Promise<{ ok: boolean, sha: string, message: string }>} outcome.
+ * @param {boolean} [amend=false] - whether to amend the existing unmerged task commit.
+ * @param {{ excludePaths?: string[], skipIfClean?: boolean }} [options] - staging options.
+ * @returns {Promise<{ ok: boolean, sha: string, message: string, empty?: boolean, skipped?: boolean }>} outcome.
  */
-export async function commitAll(cwd, message, signal, amend = false) {
+export async function commitAll(cwd, message, signal, amend = false, options = {}) {
   // Keep all pre-merge revisions of a task in a single cherry-pickable commit.
+  const status = await worktreeStatus(cwd, signal)
+  const excluded = new Set(Array.isArray(options.excludePaths) ? options.excludePaths : [])
+  const filesToStage = []
+  const filesToUnstage = []
+  for (const entry of status.entries) {
+    const untracked = entry.status.includes('?')
+    if (excluded.has(entry.path) || isExcludedBuildFile(entry.path, { untracked })) {
+      if (!untracked && entry.status[0] !== ' ') filesToUnstage.push(entry.path)
+      continue
+    }
+    filesToStage.push(entry.path)
+  }
+  for (let i = 0; i < filesToUnstage.length; i += 100) {
+    await git({ cwd, args: ['reset', 'HEAD', '--', ...filesToUnstage.slice(i, i + 100)], signal, timeoutMs: 60000 })
+  }
+  if (filesToStage.length === 0) {
+    if (amend && options.skipIfClean === true) {
+      return { ok: true, sha: await headSha(cwd, signal), skipped: true, message: '' }
+    }
+    const cached = await git({ cwd, args: ['diff', '--cached', '--quiet'], signal, timeoutMs: 30000 })
+    if (cached.code === 0) {
+      if (amend) {
+        return { ok: true, sha: await headSha(cwd, signal), skipped: true, message: '' }
+      }
+      return { ok: false, empty: true, sha: '', message: '没有可提交的代码改动' }
+    }
+  }
+  for (let i = 0; i < filesToStage.length; i += 100) {
+    const add = await git({ cwd, args: ['add', '-A', '--', ...filesToStage.slice(i, i + 100)], signal, timeoutMs: 120000 })
+    if (add.code !== 0) return { ok: false, sha: '', message: add.stderr.trim() || 'git add 失败' }
+  }
   const commitArgs = ['commit', ...(amend ? ['--amend'] : []), '-m', message]
-  const add = await git({ cwd, args: ['add', '-A', '--', '.'], signal, timeoutMs: 120000 })
-  if (add.code !== 0) return { ok: false, sha: '', message: add.stderr.trim() || 'git add 失败' }
   const commit = await git({ cwd, args: commitArgs, signal, timeoutMs: 120000 })
   if (commit.code === 0) {
     const head = await git({ cwd, args: ['rev-parse', 'HEAD'], signal, timeoutMs: 20000 })

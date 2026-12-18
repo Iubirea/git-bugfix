@@ -211,7 +211,14 @@ test('左侧「项目」板块位于设置下方，支持点击右侧图标添�
     const saveRes = await savePromise
     assert.equal(saveRes.status(), 200, await saveRes.text())
 
-    await projectsSection.getByRole('button', { name: repoAName, exact: true }).click()
+    await sidebar.getByRole('button', { name: '收起侧边栏' }).click()
+    const projABtn = projectsSection.getByRole('button', { name: repoAName, exact: true })
+    await projABtn.locator('.bf-project-icon').hover()
+    assert.equal(await projABtn.getAttribute('title'), repoAName)
+    assert.equal(await projBBtn.getAttribute('title'), repoBName)
+    assert.equal(await projectsSection.locator('.bf-project-name, .bf-project-remove').count(), 0)
+    await projABtn.click()
+    await sidebar.getByRole('button', { name: '展开侧边栏' }).click()
     await page.locator('.bf-bug', { hasText: '仅属于项目A的缺陷' }).waitFor()
     assert.equal(await page.getByText('仅属于项目B的缺陷').count(), 0)
 

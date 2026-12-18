@@ -9,46 +9,43 @@ import {makeTempRepo} from './helpers.mjs'
 import {serve} from '../../desktop/plugins/git-bugfix/skills/bugfix/scripts/server.js'
 import {startActivation,listCodexModels,cliEnv} from '../../desktop/plugins/git-bugfix/skills/bugfix/scripts/codex.js'
 
-test('修复和只读问答直接运行 codex exec，按需续聊并记录公开消息',async()=>{
+test('只读问答通过 codex exec 续聊并记录公开消息',async()=>{
  const spawn=cp.spawn
  const id='01a283be-4466-70b1-8874-018c1658b8be'
  try {
-   for(const readOnly of [false,true]){
-     const events=[]
-     cp.spawn=(bin,args,opts)=>{
-       assert.equal(args[0],'exec')
-       assert.ok(args.includes('--json'))
-       assert.ok(!args.includes('--ephemeral'))
-       assert.ok(args.includes(readOnly?'read-only':'workspace-write'))
-       if(readOnly) assert.deepEqual(args.slice(-3),['resume',id,'-'])
-       else assert.ok(!args.includes('resume'))
-       return spawn(process.execPath,['-e',[
-         "const batch=[]",
-         "const emit=item=>batch.push(JSON.stringify({type:'item.completed',item}))",
-         "batch.push(JSON.stringify({type:'thread.started',thread_id:process.argv[1]}))",
-         "emit({type:'reasoning',text:'private'})",
-         "batch.push(JSON.stringify({type:'item.started',item:{id:'cmd',type:'command_execution',command:'git status'}}))",
-         "emit({id:'cmd',type:'command_execution',exit_code:0,aggregated_output:'private'})",
-         "emit({type:'agent_message',text:process.argv[2]})",
-         "process.stdout.write(batch.join('\\n')+'\\n')",
-         "process.stdin.resume()",
-       ].join('\n'),id,JSON.stringify(readOnly?{reply:'收到'}:{status:'fixed'})],opts)
-     }
-     syncBuiltinESMExports()
-     const task=startActivation({cwd:process.cwd(),prompt:[{text:'测试消息'}],
-       outputSchema:{properties:readOnly?{reply:{}}:{status:{}}},
-       conversation:{id:'a',threadId:readOnly?id:'',title:'缺陷修复 #783',onThread:async id=>{await new Promise(resolve=>setImmediate(resolve));events.push(['thread',id])}},
-       onMessage:(role,text,id)=>events.push([role,text,id])})
-     const result=await task.result
-     await task.dispose()
-     assert.equal(result.stopReason,'completed',result.diagnostic)
-     assert.deepEqual(events.map(row=>row[0]),['cli','prompt','thread','tool','system','tool-end','assistant'])
-     assert.equal(events[3][2],'cmd')
-     assert.equal(events[5][2],'cmd')
-     assert.match(events[1][1],/测试消息/)
-     assert.equal(events[2][1],id)
-     assert.ok(!JSON.stringify(events).includes('private'))
+   const events=[]
+   cp.spawn=(bin,args,opts)=>{
+     assert.equal(args[0],'exec')
+     assert.ok(args.includes('--json'))
+     assert.ok(!args.includes('--ephemeral'))
+     assert.ok(args.includes('read-only'))
+     assert.deepEqual(args.slice(-3),['resume',id,'-'])
+     return spawn(process.execPath,['-e',[
+       "const batch=[]",
+       "const emit=item=>batch.push(JSON.stringify({type:'item.completed',item}))",
+       "batch.push(JSON.stringify({type:'thread.started',thread_id:process.argv[1]}))",
+       "emit({type:'reasoning',text:'private'})",
+       "batch.push(JSON.stringify({type:'item.started',item:{id:'cmd',type:'command_execution',command:'git status'}}))",
+       "emit({id:'cmd',type:'command_execution',exit_code:0,aggregated_output:'private'})",
+       "emit({type:'agent_message',text:process.argv[2]})",
+       "process.stdout.write(batch.join('\\n')+'\\n')",
+       "process.stdin.resume()",
+     ].join('\n'),id,JSON.stringify({reply:'收到'})],opts)
    }
+   syncBuiltinESMExports()
+   const task=startActivation({cwd:process.cwd(),prompt:[{text:'测试消息'}],
+     outputSchema:{properties:{reply:{}}},
+     conversation:{id:'a',threadId:id,title:'缺陷修复 #783',onThread:async id=>{await new Promise(resolve=>setImmediate(resolve));events.push(['thread',id])}},
+     onMessage:(role,text,id)=>events.push([role,text,id])})
+   const result=await task.result
+   await task.dispose()
+   assert.equal(result.stopReason,'completed',result.diagnostic)
+   assert.deepEqual(events.map(row=>row[0]),['cli','prompt','thread','tool','system','tool-end','assistant'])
+   assert.equal(events[3][2],'cmd')
+   assert.equal(events[5][2],'cmd')
+   assert.match(events[1][1],/测试消息/)
+   assert.equal(events[2][1],id)
+   assert.ok(!JSON.stringify(events).includes('private'))
  }finally{cp.spawn=spawn;syncBuiltinESMExports()}
 })
 
@@ -73,6 +70,9 @@ test('CLI 接口使用标准输入、受限沙箱和严格结果结构，模拟�
    cp.spawn=(bin,args,opts)=>{
      assert.equal(args[0],'exec')
      assert.equal(opts.env.CODEX_HOME,path.resolve(process.env.CODEX_HOME || path.join(process.env.USERPROFILE || process.env.HOME,'.codex')))
+     const effort=args.findIndex(arg=>arg.startsWith('model_reasoning_effort='))
+     if(tested===1)assert.deepEqual(args.slice(effort-1,effort+1),['-c','model_reasoning_effort="xhigh"'])
+     else assert.equal(effort,-1)
      if(!tested)assert.equal(args.includes('--model'),false)
      else assert.deepEqual(args.slice(args.indexOf('--model'),args.indexOf('--model')+2),['--model','demo-model'])
      assert.equal(args.at(-1),'-')
@@ -91,10 +91,15 @@ test('CLI 接口使用标准输入、受限沙箱和严格结果结构，模拟�
    assert.equal(tested,1,result.diagnostic)
    assert.match(result.structured.detail,/中文测试 &/)
    await a.dispose()
-   const other=startActivation({cwd:process.cwd(),codexModel:'demo-model',prompt:[{text:'test'}],outputSchema:{properties:{status:{},detail:{}}}})
+   const other=startActivation({cwd:process.cwd(),codexModel:'demo-model',codexReasoningEffort:'xhigh',prompt:[{text:'test'}],outputSchema:{properties:{status:{},detail:{}}}})
    assert.equal((await other.result).stopReason,'completed')
    assert.equal(tested,2)
    await other.dispose()
+   const invalid=startActivation({cwd:process.cwd(),codexModel:'demo-model',codexReasoningEffort:'high" --bad',
+     prompt:[{text:'test'}],outputSchema:{properties:{status:{},detail:{}}}})
+   assert.equal((await invalid.result).stopReason,'completed')
+   assert.equal(tested,3)
+   await invalid.dispose()
  }finally{cp.spawn=spawn;syncBuiltinESMExports()}
 })
 test('读取 CLI 分页目录，过滤隐藏项和私密字段，优先配置文件中的模型',async()=>{
@@ -109,15 +114,19 @@ test('读取 CLI 分页目录，过滤隐藏项和私密字段，优先配置文
          if(!id)return
          let result={}
          if(method==='account/read')result={account:{email:'private'}}
-         if(method==='config/read')result={config:{model:'second',secret:'private'}}
+         if(method==='config/read')result={config:{model:'second',model_reasoning_effort:'high',secret:'private'}}
          if(method==='model/list')result=params.cursor?
-           {data:[{id:'item2',model:'second',displayName:'模型二'}]}:
-           {data:[{model:'first',isDefault:true},{model:'hidden',hidden:true}],nextCursor:'more'}
+           {data:[{id:'item2',model:'second',displayName:'模型二',defaultReasoningEffort:'low',
+             supportedReasoningEfforts:[{reasoningEffort:'high',description:'private'},'low','high',null,'invalid','ultra']}]}:
+           {data:[{model:'first',isDefault:true,reasoningEfforts:['medium',{effort:'xhigh'}],defaultReasoningEffort:'bogus'},{model:'hidden',hidden:true}],nextCursor:'more'}
          console.log(JSON.stringify({id,result}))
        })`],opts)
    }
    syncBuiltinESMExports()
-   assert.deepEqual(await listCodexModels(process.cwd()),{defaultModel:'second',models:[{id:'first',name:'first'},{id:'second',name:'模型二'}]})
+   assert.deepEqual(await listCodexModels(process.cwd()),{defaultModel:'second',defaultReasoningEffort:'high',models:[
+     {id:'first',name:'first',supportedReasoningEfforts:['medium','xhigh']},
+     {id:'second',name:'模型二',supportedReasoningEfforts:['low','high','ultra'],defaultReasoningEffort:'low'},
+   ]})
  }finally{cp.spawn=spawn;syncBuiltinESMExports()}
 })
 test('使用全部技能传递项目与全局目录，重启后保留组合',async()=>{
@@ -159,4 +168,42 @@ test('使用全部技能传递项目与全局目录，重启后保留组合',asy
   assert.ok(seen.includes('global-agents')&&seen.includes('global-codex'))
   assert.ok(!seen.includes('SAMPLE BODY'))
  }finally{if(url)await stop();await repo.dispose()}
+})
+
+test('列表修复创建持久客户端会话，命名失败不影响受限修复',async t=>{
+ const spawn=cp.spawn
+ cp.spawn=(bin,args,opts)=>{
+   assert.equal(args[0],'app-server')
+   return spawn(process.execPath,['-e',`
+     const emit=value=>console.log(JSON.stringify(value))
+     const threadId='test'
+     let options
+     require('node:readline').createInterface({input:process.stdin}).on('line',line=>{
+       const {id,method,params}=JSON.parse(line)
+       if(method==='initialize'||method==='turn/start')emit({id,result:{}})
+       if(method==='thread/start'){
+         options=params
+         emit({id,result:{...params,thread:{id:threadId},sandbox:{type:'workspaceWrite',networkAccess:false}}})
+       }
+       if(method==='thread/name/set'){
+         emit({id,error:{code:-1,message:'unsupported'}})
+         const text=JSON.stringify({status:'fixed',options,title:params.name})
+         emit({method:'item/completed',params:{threadId,item:{type:'agentMessage',text}}})
+         emit({method:'turn/completed',params:{threadId,turn:{status:'completed'}}})
+       }
+     })
+   `],opts)
+ }
+ syncBuiltinESMExports()
+ t.after(()=>{cp.spawn=spawn;syncBuiltinESMExports()})
+ let saved
+ const task=startActivation({cwd:process.cwd(),signal:AbortSignal.timeout(5000),prompt:[{text:'测试'}],
+   outputSchema:{properties:{status:{}}},conversation:{title:'缺陷修复 #523',onThread:id=>{saved=id}}})
+ const result=await task.result
+ assert.equal(result.stopReason,'completed',result.diagnostic)
+ assert.equal(saved,'test')
+ assert.equal(result.structured.title,'缺陷修复 #523')
+ assert.equal(result.structured.options.ephemeral,false)
+ assert.equal(result.structured.options.sandbox,'workspace-write')
+ assert.equal(result.structured.options.approvalPolicy,'never')
 })

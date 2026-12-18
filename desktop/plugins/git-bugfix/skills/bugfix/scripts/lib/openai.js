@@ -3,6 +3,7 @@ import { homedir } from 'node:os'
 import path from 'node:path'
 import toml from './smol-toml.cjs'
 import { git } from './git.js'
+import { reportUsage } from './context.js'
 
 const value = text => typeof text === 'string' ? text.trim() : ''
 
@@ -173,6 +174,8 @@ export async function runApi(turn, config) {
       throw error
     })
     const output = result?.output ?? []
+    if (output.some(item => item.type === 'compaction')) turn.conversation?.onContext?.({ compacted: true })
+    reportUsage(turn.conversation, result?.usage, result?.model_context_window ?? result?.context_window)
     const calls = output.filter(item => item.type === 'function_call')
     if (!calls.length) {
       const answer = output.filter(item => item.type === 'message' && item.phase !== 'commentary').flatMap(item => item.content)

@@ -29,10 +29,10 @@ test('跨项目共享修复设置，保留各自基线和技能，运行中不�
   await first.updateSettings(left, { baseBranch: 'review', useAllSkills: true, chatAccess: 'full', parallel: 3 })
   await second.updateSettings(right, { baseBranch: 'main', useAllSkills: false })
   await Promise.all([
-    first.updateSettings(left, { verify: true, codexModel: 'test-model', autoApply: false }),
+    first.updateSettings(left, { verify: true, codexModel: 'test-model', codexReasoningEffort: 'high', autoApply: false }),
     second.updateSettings(right, { diagnoseMode: 'thorough', commitTemplate: 'test {id}', subagentProvider: 'codex' }),
   ])
-  const expected = { autoApply: false, verify: true, codexModel: 'test-model', diagnoseMode: 'thorough',
+  const expected = { autoApply: false, verify: true, codexModel: 'test-model', codexReasoningEffort: 'high', diagnoseMode: 'thorough',
     commitTemplate: 'test {id}', subagentProvider: 'codex' }
   assert.deepEqual(JSON.parse(await readFile(path.join(globalConfigDir, 'repair-settings.json'), 'utf8')), expected)
   for (const [request, branch, all] of [[left, 'review', true], [right, 'main', false]]) {

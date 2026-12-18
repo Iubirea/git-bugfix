@@ -7,7 +7,9 @@ import path from 'node:path'
 import {randomUUID} from 'node:crypto'
 import {createInterface} from 'node:readline'
 import {runApi,apiConfig} from './lib/openai.js'
+import {modelReasoning,normalizeEffort} from './lib/reasoning.js'
 import {runInteractive} from './lib/interactive.js'
+import {reportUsage} from './lib/context.js'
 
 // The CLI owns auth.json, config.toml and any custom model catalog.
 function desktopCli(bin){
@@ -54,7 +56,7 @@ export function checkLogin() {
   return exe
 }
 
-// Ask the same local CLI as "exec". Only return public model identifiers and labels.
+// Ask the same CLI as "exec". Expose only public model metadata and reasoning defaults.
 export async function listCodexModels(cwd){
   const result=await cliModels(cwd).catch(error=>({error:error.message}))
   if(!result.error) return result
@@ -90,7 +92,9 @@ async function cliModels(cwd){
     child.stdin.write('{"method":"initialized"}\n')
     const {account,requiresOpenaiAuth}=await request('account/read',{})
     if(requiresOpenaiAuth && !account) return {error:'Codex CLI 未登录，请执行 codex login 后刷新。'}
+    // config/read resolves config.toml and the active CLI profile.
     const {config}=await request('config/read',{})
+    const defaultReasoningEffort=normalizeEffort(config?.model_reasoning_effort ?? config?.modelReasoningEffort)
     const models=new Map()
     let cursor,defaultModel=config?.model
     do {
@@ -98,13 +102,14 @@ async function cliModels(cwd){
       for(const item of page.data){
         const slug=item.model || item.id
         if(item.hidden || typeof slug!=='string' || !slug || slug.startsWith('-')) continue
-        models.set(slug,{id:slug,name:item.displayName || slug})
+        models.set(slug,{id:slug,name:typeof item.displayName==='string' && item.displayName || slug,...modelReasoning(item)})
         if(item.isDefault && !defaultModel) defaultModel=slug
       }
       cursor=page.nextCursor
     } while(cursor)
     if(!models.size) return {error:'Codex CLI 没有返回可选模型，请检查登录和模型配置。'}
-    return {models:[...models.values()],defaultModel:defaultModel || ''}
+    return {models:[...models.values()],defaultModel:typeof defaultModel==='string'?defaultModel:'',
+      ...(defaultReasoningEffort?{defaultReasoningEffort}:{})}
   } catch {
     return {error:'无法加载 Codex 模型，请检查 CLI 版本、登录和 config.toml 后刷新。'}
   } finally {
@@ -137,9 +142,26 @@ export function publicMessage(line) {
   if (event.type!=='item.started') return
   if (item.type==='command_execution' && item.command) return ['tool',String(item.command)]
   if (item.type==='mcp_tool_call') return ['tool',item.server+'.'+item.tool]
+  if (item.type==='image_view') return ['tool',String(item.path||'图像')]
 }
 
-async function run({cwd,prompt,outputSchema,onMessage,codexModel,conversation,access,hasChatFiles},signal) {
+function stepMeta(item,completed){
+  if (!item) return
+  const kind=item.type==='command_execution'?'command':item.type==='mcp_tool_call'?'mcp':item.type==='image_view'?'image':''
+  if (!kind) return
+  if (!completed) return {kind}
+  const exitCode=typeof item.exit_code==='number'?item.exit_code:undefined
+  const durationMs=typeof item.duration_ms==='number'&&item.duration_ms>=0?item.duration_ms:undefined
+  const failed=item.status==='failed'||(exitCode!==undefined&&exitCode!==0)||Boolean(item.error)
+  return {
+    kind,
+    status:failed?'failed':'completed',
+    ...(exitCode!==undefined?{exitCode}:{}),
+    ...(durationMs!==undefined?{durationMs}:{}),
+  }
+}
+
+async function run({cwd,prompt,outputSchema,onMessage,codexModel,codexReasoningEffort,conversation,access,hasChatFiles,disabledSkillPaths},signal) {
   const brief=!!outputSchema.properties.brief
   const chat=!!outputSchema.properties.reply
   const schema={...outputSchema,required:Object.keys(outputSchema.properties)}
@@ -149,7 +171,7 @@ async function run({cwd,prompt,outputSchema,onMessage,codexModel,conversation,ac
   const heading=conversation ? '缺陷修复（标题仅作数据）'+JSON.stringify(conversation.title)+'\n\n' : ''
   const progress=conversation?'\n耗时较长时，使用公开进度消息简短说明正在做的操作和已确认的发现。':''
   const input=heading+text+progress+'\n最终只输出符合所给 JSON Schema 的对象，省略 Markdown 围栏。不要再次启动修复台、调用其他代理、操作 Git 写入或访问远端。'
-  const turn={cwd,codexModel,input,schema,readOnly:brief||chat,signal,onMessage,conversation,access}
+  const turn={cwd,codexModel,codexReasoningEffort,input,schema,readOnly:brief||chat,signal,onMessage,conversation,access,disabledSkillPaths}
   signal.throwIfAborted()
   let structured
   try {
@@ -176,8 +198,9 @@ async function run({cwd,prompt,outputSchema,onMessage,codexModel,conversation,ac
 async function runCli(turn){
   const {cwd,codexModel,input,schema,readOnly,signal,onMessage,conversation}=turn
   const bin=checkLogin()
-  if(turn.access && !readOnly) {
-    turn.interactive=true
+  // exec threads are excluded from the desktop client's default history.
+  if(conversation && !readOnly) {
+    turn.interactive=!!turn.access
     return runInteractive(turn,bin,cliEnv(bin))
   }
   const temp=await mkdtemp(path.join(tmpdir(),'git-bugfix-'))
@@ -185,9 +208,18 @@ async function runCli(turn){
     const schemaPath=path.join(temp,'schema.json')
     const output=path.join(temp,'result.json')
     await writeFile(schemaPath,JSON.stringify(schema))
+    const disabledSkills = Array.isArray(turn.disabledSkillPaths)
+      ? turn.disabledSkillPaths.filter(item => typeof item === 'string' && item)
+      : []
+    const skillArgs = disabledSkills.length
+      ? ['-c', `skills.config=[${disabledSkills.map(item => `{path=${JSON.stringify(item)},enabled=false}`).join(',')}]`]
+      : []
+    const effort=normalizeEffort(turn.codexReasoningEffort)
     const args=['exec',...(!conversation?['--ephemeral']:[]),...(codexModel?['--model',codexModel]:[]),
       '--json','--sandbox',readOnly?'read-only':'workspace-write',
       '-c','approval_policy="never"','-c','sandbox_workspace_write.network_access=false',
+      ...(effort?['-c','model_reasoning_effort="'+effort+'"']:[]),
+      ...skillArgs,
       '--cd',cwd,'--output-schema',schemaPath,'--output-last-message',output,
       ...(conversation?.threadId?['resume',conversation.threadId]:[]),'-']
     signal.throwIfAborted()
@@ -208,6 +240,11 @@ async function runCli(turn){
           try { await conversation.onThread(event.thread_id) }
           catch (err) { report('thread',err); onMessage?.('error','无法保存 CLI 会话编号。') }
         }
+        if(event?.type==='turn.completed') reportUsage(conversation,event.usage,event.model_context_window)
+        if(event?.type==='token_count') reportUsage(conversation,event.info)
+        if(event?.type==='context_compacted'||(event?.type==='item.completed'&&event.item?.type==='context_compaction')){
+          conversation?.onContext?.({compacted:true})
+        }
         if(event?.type==='turn.failed') diagnostic=event.error?.message
         if(event?.type==='error' && event.message) onMessage?.('system','CLI 连接出现异常，正在等待结果…')
         const item=event?.item
@@ -215,11 +252,17 @@ async function runCli(turn){
         if(event?.type==='item.completed'){
           if(item?.type==='agent_message') answer=item.text
           if(item?.type==='command_execution') onMessage?.('system','命令退出码 '+(item.exit_code??'未知'))
-          if(item?.type==='command_execution'||item?.type==='mcp_tool_call') onMessage?.('tool-end','',item.id)
-          if(item?.type==='file_change') for(const change of item.changes??[]) onMessage?.('change',change.kind+' '+change.path)
+          if(item?.type==='command_execution'||item?.type==='mcp_tool_call'||item?.type==='image_view'){
+            onMessage?.('tool-end','',item.id,stepMeta(item,true))
+          }
+          if(item?.type==='file_change') for(const change of item.changes??[]){
+            const changeKind=String(change?.kind||'update')
+            const changePath=String(change?.path||'')
+            if(changePath) onMessage?.('change',changeKind+' '+changePath,item.id,{kind:'change',changeKind,path:changePath})
+          }
         }
         const message=publicMessage(event)
-        if(message) onMessage?.(...message,item.id)
+        if(message) onMessage?.(...message,item.id,message[0]==='tool'?stepMeta(item,false):undefined)
       }
       createInterface({input:child.stdout,crlfDelay:Infinity}).on('line',line=>{
         events=events.then(()=>dispatch(line))

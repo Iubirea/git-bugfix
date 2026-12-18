@@ -188,10 +188,89 @@ function sanitizeSkillEntryName(name, fallback = 'imported-skill') {
   return cleaned || fallback
 }
 
+function pathKey(target) {
+  const resolved = path.resolve(target)
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved
+}
+
 function samePath(left, right) {
-  const a = path.resolve(left)
-  const b = path.resolve(right)
-  return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b
+  return pathKey(left) === pathKey(right)
+}
+
+/**
+ * Collect absolute skill file paths that must be disabled in Codex CLI for a run.
+ * Unselected skills are disabled for both the repository root and the task worktree
+ * so Codex does not auto-load skills that were not enabled in settings.
+ * @param {object} options - run skill policy.
+ * @param {Array<{ path: string, source?: string }>} [options.skills] - known skills.
+ * @param {string} [options.repoRoot] - main repository root.
+ * @param {string} [options.worktree] - active task worktree path.
+ * @param {boolean} [options.useAllSkills] - whether all discovered skills are enabled.
+ * @param {string[]} [options.selectedPaths] - explicitly enabled skill paths.
+ * @returns {Promise<string[]>} deduplicated absolute skill paths to disable.
+ */
+export async function collectDisabledSkillPaths({ skills = [], repoRoot = '', worktree = '', useAllSkills = false, selectedPaths = [] } = {}) {
+  if (useAllSkills === true) return []
+  const selectedKeys = new Set()
+  const selectedRelKeys = new Set()
+  for (const item of Array.isArray(selectedPaths) ? selectedPaths : []) {
+    if (typeof item !== 'string' || !item) continue
+    selectedKeys.add(pathKey(item))
+    if (repoRoot && inside(repoRoot, item)) {
+      const rel = path.relative(repoRoot, item)
+      selectedRelKeys.add(process.platform === 'win32' ? rel.toLowerCase() : rel)
+    }
+  }
+
+  const allSkills = [...(Array.isArray(skills) ? skills : [])]
+  const scannedRoots = [repoRoot, worktree].filter(Boolean)
+  const seenRoots = new Set()
+  for (const rootDir of scannedRoots) {
+    const key = pathKey(rootDir)
+    if (seenRoots.has(key)) continue
+    seenRoots.add(key)
+    const discovered = await scanRepoSkills(rootDir).catch(() => [])
+    allSkills.push(...discovered)
+  }
+
+  const disabled = []
+  const seen = new Set()
+  const addDisabled = async filePath => {
+    if (typeof filePath !== 'string' || !filePath) return
+    const resolved = path.resolve(filePath)
+    const key = pathKey(resolved)
+    if (!seen.has(key)) {
+      seen.add(key)
+      disabled.push(resolved)
+    }
+    const real = await realpath(resolved).catch(() => null)
+    if (real) {
+      const realKey = pathKey(real)
+      if (!seen.has(realKey)) {
+        seen.add(realKey)
+        disabled.push(real)
+      }
+    }
+  }
+
+  const hasDistinctWorktree = Boolean(repoRoot && worktree && !samePath(repoRoot, worktree))
+  for (const skill of allSkills) {
+    const skillPath = skill?.path
+    if (typeof skillPath !== 'string' || !skillPath) continue
+    if (selectedKeys.has(pathKey(skillPath))) continue
+    if (hasDistinctWorktree && inside(worktree, skillPath)) {
+      const rel = path.relative(worktree, skillPath)
+      const relKey = process.platform === 'win32' ? rel.toLowerCase() : rel
+      if (selectedRelKeys.has(relKey)) continue
+    }
+    await addDisabled(skillPath)
+    if (hasDistinctWorktree && String(skill.source ?? '').startsWith('project-') && inside(repoRoot, skillPath)) {
+      const rel = path.relative(repoRoot, skillPath)
+      await addDisabled(path.join(worktree, rel))
+    }
+  }
+
+  return disabled
 }
 
 function isSameOrInside(parent, child) {

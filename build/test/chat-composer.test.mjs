@@ -22,7 +22,10 @@ test('对话校验附件和模型，补充时应用新权限，拒绝过期审�
     require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
       const { id, method } = JSON.parse(line)
       if (!id) return
-      const result = method === 'model/list' ? { data: [{ model: 'allowed' }, { model: 'hidden', hidden: true }] } : {}
+      const result = method === 'model/list' ? { data: [
+        { model: 'allowed', isDefault: true, reasoningEfforts: ['low', 'high', 'xhigh'] },
+        { model: 'other', reasoningEfforts: ['low', 'medium'], defaultReasoningEffort: 'low' },
+        { model: 'legacy' }, { model: 'hidden', hidden: true }] } : {}
       console.log(JSON.stringify({ id, result }))
     })`)
   const repo = await makeTempRepo()
@@ -72,22 +75,34 @@ test('对话校验附件和模型，补充时应用新权限，拒绝过期审�
   assert.equal((await api('message', { ...input, codexModel: 'hidden' })).code, 'invalid-model')
   assert.equal((await api('message', { ...input, access: 'other' })).code, 'bad-access')
   assert.equal((await api('message', { ...input, files: [file, { ...file, name: '../x' }] })).code, 'bad-file')
-  const sent = await api('message', { ...input, files: [file] })
+  for (const value of [null, 1, ['high'], 'high" --bad', 'medium']) {
+    assert.equal((await api('message', { ...input, codexReasoningEffort: value })).code, 'invalid-effort')
+  }
+  assert.equal((await api('settings', { codexModel: 'legacy', codexReasoningEffort: 'high' })).code, 'invalid-effort')
+  const save = async patch => (await api('settings', patch)).state.settings.codexReasoningEffort
+  assert.equal(await save({ codexReasoningEffort: 'xhigh' }), 'xhigh')
+  assert.equal(await save({ codexModel: 'other' }), 'low')
+  assert.equal(await save({ codexModel: 'legacy' }), '')
+  assert.equal(await save({ codexModel: '', codexReasoningEffort: 'high' }), 'high')
+  const sent = await api('message', { ...input, codexReasoningEffort: 'low', files: [file] })
   assert.ok(sent.ok, sent.error)
   const [saved] = sent.state.bugs[0].fix.attachments
   assert.equal(await readFile(path.join(repo.root, saved.path), 'utf8'), 'fixture')
   assert.equal(sent.state.settings.codexModel, '')
+  assert.equal(sent.state.settings.codexReasoningEffort, 'high')
   const first = await poll(data => data.approval)
   const snapshot = (await api('state')).state
   assert.deepEqual(snapshot.batch.approvalKeys, [key])
   assert.ok(!JSON.stringify(snapshot).includes(first.approval.id))
   assert.equal(turns[0].codexModel, 'allowed')
+  assert.equal(turns[0].codexReasoningEffort, 'low')
   assert.equal(turns[0].access, 'request')
   assert.match(turns[0].prompt[0].text, /诊断\.log/)
   assert.equal((await api('message', { ...input, mode: 'steer', access: 'auto', text: '再检查', codexModel: '' })).ok, true)
   const second = await poll(data => data.approval && data.approval.id !== first.approval.id)
   assert.equal(turns[1].access, 'auto')
   assert.equal(turns[1].codexModel, undefined)
+  assert.equal(turns[1].codexReasoningEffort, 'high')
   assert.equal((await api('approval', { ...target, id: first.approval.id, allow: true })).code, 'expired-approval')
   assert.ok((await api('approval', { ...target, id: second.approval.id, allow: false })).ok)
   const result = await poll(data => data.mode === 'continue')
@@ -205,7 +220,7 @@ test('待用户回复只标记需要审批或补充的缺陷，两个入口都�
 
 test('交互式 CLI 按轮切换沙箱和审批人，续聊时传递模型并只展示公开回复', async t => {
   mockCli(t, `
-    let thread, model
+    let thread, model, effort
     const emit = value => console.log(JSON.stringify(value))
     const threadId = 'thread'
     require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
@@ -219,19 +234,22 @@ test('交互式 CLI 按轮切换沙箱和审批人，续聊时传递模型并只
       }
       if (method === 'turn/start') {
         model = params.model
+        effort = params.effort
         emit({id, result:{}})
         emit({method:'item/completed', params:{threadId,item:{type:'reasoning',text:'private'}}})
         emit({id:7,method:'item/commandExecution/requestApproval',params:{threadId,command:'git status'}})
       }
       if (id === 7) {
-        const text = JSON.stringify({ ...thread, model, decision:result.decision })
+        const text = JSON.stringify({ ...thread, model, effort, decision:result.decision })
         emit({method:'item/completed',params:{threadId,item:{type:'agentMessage',text}}})
         emit({method:'turn/completed',params:{threadId,turn:{status:'completed'}}})
       }
     })`)
   for (const access of ['request', 'auto', 'full']) {
     const messages = []
+    const codexReasoningEffort = { request: 'high', auto: 'xhigh', full: 'bad value' }[access]
     const result = await runInteractive({
+      codexReasoningEffort,
       cwd: process.cwd(), signal: AbortSignal.timeout(5000), access, codexModel: 'test-model', input: 'hi', schema: {},
       onMessage: (role, text) => messages.push([role, text]),
       conversation: { threadId: access === 'request' ? '' : 'thread', onThread() {}, requestApproval: () => false },
@@ -241,6 +259,8 @@ test('交互式 CLI 按轮切换沙箱和审批人，续聊时传递模型并只
     assert.equal(result.approvalPolicy, access === 'full' ? 'never' : 'on-request')
     assert.equal(result.approvalsReviewer, access === 'auto' ? 'auto_review' : 'user')
     assert.equal(result.model, 'test-model')
+    assert.equal(result.effort, access === 'full' ? undefined : codexReasoningEffort)
+    assert.equal(result.config.model_reasoning_effort, result.effort)
     assert.equal(result.decision, 'decline')
     assert.deepEqual(messages.map(([role]) => role), ['prompt', 'assistant'])
   }

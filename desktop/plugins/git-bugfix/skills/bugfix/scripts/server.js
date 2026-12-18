@@ -15,7 +15,7 @@ import {readProjectsRegistry,writeProjectsRegistry} from './lib/concurrency.js'
 
 const exec=promisify(execFile)
 const base='/api/git-bugfix/'
-export const projectApiVersion=6
+export const projectApiVersion=10
 const limit=32*1024*1024
 const types={'errors-client.js':'text/javascript','react.js':'text/javascript','react-dom.js':'text/javascript','client.js':'text/javascript','index.html':'text/html','theme.css':'text/css','icon.svg':'image/svg+xml'}
 

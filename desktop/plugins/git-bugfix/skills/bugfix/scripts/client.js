@@ -15,7 +15,6 @@
     const TAB_PARAMS_KEY = 'git-bugfix:tab-params:v1'
     const TAB_PARAMS_LIMIT = 40
     /** How many changed files one defect block lists before truncating. */
-    const FILE_DISPLAY_LIMIT = 60
 
     /** Authenticated Host routes. */
     const API = {
@@ -59,6 +58,7 @@
       conversation: 'api/git-bugfix/conversation',
       mentions: 'api/git-bugfix/mentions',
       message: 'api/git-bugfix/message',
+      followUp: 'api/git-bugfix/follow-up',
       conversationAccess: 'api/git-bugfix/conversation-access',
     }
 
@@ -112,6 +112,21 @@
       'settings.autoApplyHint': '修复成功后自动合入项目当前检出的本地分支，不推送。关闭后可手动合入 bug-fix 分支，审查后再合并。',
       'settings.verify': '修复后编译验证',
       'settings.verifyHint': '开启后每个缺陷修完会按仓库 skill 流程编译验证，速度明显变慢；默认关闭。遇到权限/沙箱拒绝会暂停为「待补充」。',
+      'settings.composer': '编辑器',
+      'settings.showContextUsage': '显示上下文使用情况',
+      'settings.showContextUsageHint': '查看当前聊天距离上下文上限还有多少空间',
+      'settings.followUpMode': '后续消息处理方式',
+      'settings.followUpModeHint': '在 AI 运行时将后续消息加入队列，或引导当前运行。按 Ctrl+↵ 可对单条消息执行相反操作',
+      'chat.queue': '排队',
+      'chat.steer': '引导',
+      'chat.cancelQueue': '删除排队消息',
+      'chat.followUpHint': '发送按钮 → {mode}　Ctrl+↵ → {opposite}',
+      'chat.context': '上下文窗口：',
+      'chat.percent': '{used}% 已用（剩余 {remaining}%）',
+      'chat.tokens': '已用 {used} tokens，共 {max}',
+      'chat.unavailable': '暂未获取上下文用量',
+      'chat.unknown': '未知',
+      'chat.compactions': '已自动压缩 {count} 次',
       'settings.diagnoseMode': '排查策略',
       'settings.diagnoseAskFirst': '及时追问（省 Token，推荐）',
       'settings.diagnoseThorough': '深度排查（尽量独立修完）',
@@ -403,6 +418,21 @@
       'settings.autoApplyHint': 'Each task runs in its own worktree. Completed fixes are committed to the checked-out project branch without pushing. Turn off to review on the bug-fix branch before merging.',
       'settings.verify': 'Build verification after each fix',
       'settings.verifyHint': 'When on, each fix follows the repository skill to build and verify. Slower; off by default. Permission/sandbox denials pause the defect as Needs input.',
+      'settings.composer': 'Editor',
+      'settings.showContextUsage': 'Show context usage',
+      'settings.showContextUsageHint': 'See how much space remains in the current chat’s context window.',
+      'settings.followUpMode': 'Follow-up messages',
+      'settings.followUpModeHint': 'Queue messages while AI is running or steer the current run. Press Ctrl+↵ to switch for a single message.',
+      'chat.queue': 'Queue',
+      'chat.steer': 'Steer',
+      'chat.cancelQueue': 'Remove queued message',
+      'chat.followUpHint': 'Send → {mode} · Ctrl+↵ → {opposite}',
+      'chat.context': 'Context window',
+      'chat.percent': '{used}% used ({remaining}% remaining)',
+      'chat.tokens': '{used} tokens used out of {max}',
+      'chat.unavailable': 'Context usage unavailable',
+      'chat.unknown': 'unknown',
+      'chat.compactions': 'Auto-compactions: {count}',
       'settings.diagnoseMode': 'Investigation mode',
       'settings.diagnoseAskFirst': 'Ask early (save tokens, recommended)',
       'settings.diagnoseThorough': 'Thorough (try to finish autonomously)',
@@ -743,6 +773,7 @@
      * @returns {Promise<object>} the Host payload.
      */
     let activeProjectId = ''
+    let defaultProjectId = ''
     function withProject(url) {
       if (!activeProjectId || web || typeof url !== 'string' || !url.startsWith('api/git-bugfix/')) return url
       const sep = url.includes('?') ? '&' : '?'
@@ -1185,16 +1216,16 @@
     }
 
     function Sidebar({ activeTab, onSelectTab, collapsed, onToggleCollapse, bugCount, skillCount, settingsIncomplete, projects, activeProjectCwd, onSelectProject, onAddProject, onRemoveProject, addingProject }) {
-      if (collapsed) return null
+      const toggleLabel = collapsed ? '展开侧边栏' : '收起侧边栏'
       const items = [
         { id: 'bugfix', label: '缺陷修复', count: bugCount },
         { id: 'skills', label: '技能', count: skillCount },
         { id: 'settings', label: '设置', dot: settingsIncomplete },
       ]
       const projectList = Array.isArray(projects) ? projects : []
-      return h('aside', { className: 'bf-sidebar', 'aria-label': '主导航' },
+      return h('aside', { className: collapsed ? 'bf-sidebar bf-sidebar--collapsed' : 'bf-sidebar', 'aria-label': '主导航' },
         h('div', { className: 'bf-sidebar-top' },
-          h('div', { className: 'bf-sidebar-brand' },
+          !collapsed && h('div', { className: 'bf-sidebar-brand' },
             h('img', { src: 'icon.svg', width: 22, height: 22, alt: '' }),
             h('span', null, '缺陷修复台'),
           ),
@@ -1202,29 +1233,31 @@
             type: 'button',
             className: 'bf-sidebar-toggle',
             onClick: onToggleCollapse,
-            'aria-label': '收起侧边栏',
-            'aria-expanded': 'true',
-            title: '收起侧边栏',
-          }, navIcon('sidebar', true)),
+            'aria-label': toggleLabel,
+            'aria-expanded': !collapsed,
+            title: toggleLabel,
+          }, navIcon('sidebar', !collapsed)),
         ),
         h('nav', { className: 'bf-sidebar-nav', role: 'tablist', 'aria-orientation': 'vertical' },
           items.map(item => h('button', {
             key: item.id,
             type: 'button',
             role: 'tab',
+            'aria-label': collapsed ? item.label : undefined,
+            title: collapsed ? item.label : undefined,
             'aria-selected': activeTab === item.id ? 'true' : 'false',
             className: `bf-nav-item${activeTab === item.id ? ' bf-nav-item--active' : ''}`,
             onClick: () => onSelectTab(item.id),
           },
           h('span', { className: 'bf-nav-icon' }, navIcon(item.id)),
-          h('span', { className: 'bf-nav-label' }, item.label),
+          !collapsed && h('span', { className: 'bf-nav-label' }, item.label),
           item.dot && h('span', { className: 'bf-nav-dot', title: '需要完成设置' }),
-          !item.dot && item.count > 0 && h('span', { className: 'bf-nav-count' }, item.count),
+          !collapsed && !item.dot && item.count > 0 && h('span', { className: 'bf-nav-count' }, item.count),
           )),
         ),
         h('div', { className: 'bf-sidebar-projects', 'aria-label': '项目' },
           h('div', { className: 'bf-projects-head' },
-            h('span', { className: 'bf-projects-title' }, '项目'),
+            !collapsed && h('span', { className: 'bf-projects-title' }, '项目'),
             h('button', {
               type: 'button',
               className: 'bf-projects-add',
@@ -1249,16 +1282,17 @@
               h('button', {
                 type: 'button',
                 className: `bf-project-item${isCurrent ? ' bf-project-item--active' : ''}${missing ? ' bf-project-item--missing' : ''}`,
-                title: proj.cwd,
+                title: collapsed ? label : proj.cwd,
+                'aria-label': collapsed ? label : undefined,
                 disabled: missing,
                 'aria-current': isCurrent && !missing ? 'true' : undefined,
                 onClick: () => { if (!missing) onSelectProject(proj) },
               },
               h('span', { className: 'bf-project-icon' }, navIcon('folder')),
-              h('span', { className: 'bf-project-name' }, label),
-              !missing && proj.activeCount > 0 && h('span', { className: 'bf-project-badge', title: `${proj.activeCount} 个任务进行中` }, proj.activeCount),
+              !collapsed && h('span', { className: 'bf-project-name' }, label),
+              !collapsed && !missing && proj.activeCount > 0 && h('span', { className: 'bf-project-badge', title: `${proj.activeCount} 个任务进行中` }, proj.activeCount),
               ),
-              (projectList.length > 1 || missing) && onRemoveProject && h('button', {
+              !collapsed && (projectList.length > 1 || missing) && onRemoveProject && h('button', {
                 type: 'button',
                 className: 'bf-project-remove',
                 'aria-label': `移除项目 ${label}`,
@@ -1512,13 +1546,44 @@
       )
     }
 
+    const effortNames = {
+      none: '关闭', minimal: '极低', low: '低', medium: '中', high: '高',
+      xhigh: '超高', max: '最高', ultra: 'Ultra', persistent: '持续',
+    }
+
+    function compactModelName(name) {
+      return name.replace(/^GPT-(\d+(?:\.\d+)?)[ -](Sol|Astra|Luna|Terra)$/i, '$1 $2')
+    }
+
+    function reasoningFor(catalog, id, requested) {
+      const model = catalog?.models?.find(item => item.id === (id || catalog.defaultModel))
+      const levels = catalog?.api ? [] : model?.supportedReasoningEfforts ?? []
+      const adjustable = levels.length > 1
+      function compatible(value) {
+        if (!value || !adjustable) return ''
+        if (levels.includes(value)) return value
+        if (model.defaultReasoningEffort) return model.defaultReasoningEffort
+        const order = Object.keys(effortNames)
+        const distance = level => Math.abs(order.indexOf(level) - order.indexOf(value))
+        return levels.reduce((a, b) => distance(a) <= distance(b) ? a : b)
+      }
+      const override = compatible(requested)
+      const preferred = compatible(catalog?.defaultReasoningEffort) || model?.defaultReasoningEffort
+      // Older catalogs can advertise choices without naming the default.
+      const current = override || preferred || (levels.length === 1 ? levels[0] : '')
+      const name = effortNames[current] || (adjustable ? '默认' : '')
+      const stellar = current === 'ultra' || current === 'persistent'
+      return { levels, adjustable, override, preferred, current, name, stellar }
+    }
+
     function useModelCatalog() {
       const [revision, refresh] = useState(0)
       const [catalog, setCatalog] = useState(null)
       useEffect(() => {
         const controller = new AbortController()
         setCatalog(null)
-        fetch(API.models, { signal: controller.signal })
+        const url = activeProjectId === defaultProjectId ? API.models : withProject(API.models)
+        fetch(url, { signal: controller.signal })
           .then(response => response.json())
           .then(result => {
             if (!controller.signal.aborted) setCatalog(result)
@@ -1527,7 +1592,7 @@
             if (!controller.signal.aborted) setCatalog({ error: '加载模型失败，请刷新重试。' })
           })
         return () => controller.abort()
-      }, [revision])
+      }, [revision, activeProjectId])
       return { catalog, refresh: () => refresh(n => n + 1) }
     }
 
@@ -1575,6 +1640,7 @@
       const { catalog, refresh: refreshModels } = useModelCatalog()
       const models = catalog?.models ?? []
       const selectedModel = models.find(item => item.id === codexModel)
+      const reasoning = reasoningFor(catalog, codexModel, settings.codexReasoningEffort)
       const defaultModelName = models.find(item => item.id === catalog?.defaultModel)?.name || catalog?.defaultModel
       const modelMissing = codexModel && !selectedModel && catalog?.ok
       const modelHint = catalog?.error || (catalog?.api ? 'CLI 不可用，将使用 .codex 中的 API 配置。' : modelMissing ? '已选模型不在当前列表中，请重新选择。'
@@ -1774,8 +1840,35 @@
                   }, '刷新模型'),
                 ),
               ),
+              reasoning.adjustable && h('div', { className: 'bf-setting-row' },
+                h('div', { className: 'bf-setting-info' },
+                  h('label', { className: 'bf-setting-label', htmlFor: 'bf-effort' }, '默认思考强度'),
+                  h('div', { className: 'bf-setting-desc' }, '所有项目共用此默认值。对话中可临时调整。')),
+                h('div', { className: 'bf-setting-control' },
+                  h('select', { id: 'bf-effort', className: 'bf-select bf-setting-select', value: reasoning.override,
+                    disabled: busy, onChange: event => onSave({ codexReasoningEffort: event.target.value }) },
+                    h('option', { value: '' }, '跟随 Codex 默认' + (reasoning.preferred ? '（' + effortNames[reasoning.preferred] + '）' : '')),
+                    reasoning.levels.map(level => h('option', { key: level, value: level }, effortNames[level]))))),
             ),
           ),
+
+          h('div', { className: 'bf-setting-section' },
+            h('h2', { className: 'bf-setting-section-title' }, t('settings.composer')),
+            h('div', { className: 'bf-setting-list' },
+              h('div', { className: 'bf-setting-row' },
+                h('div', { className: 'bf-setting-info' },
+                  h('div', { className: 'bf-setting-label' }, t('settings.showContextUsage')),
+                  h('div', { className: 'bf-setting-desc' }, t('settings.showContextUsageHint'))),
+                h(Switch, { checked: settings.showContextUsage !== false, disabled: busy,
+                  ariaLabel: t('settings.showContextUsage'), onChange: showContextUsage => onSave({ showContextUsage }) })),
+              h('div', { className: 'bf-setting-row' },
+                h('div', { className: 'bf-setting-info' },
+                  h('div', { className: 'bf-setting-label' }, t('settings.followUpMode')),
+                  h('div', { className: 'bf-setting-desc' }, t('settings.followUpModeHint'))),
+                h('div', { className: 'bf-follow-up-mode', role: 'group', 'aria-label': t('settings.followUpMode') },
+                  ['queue', 'steer'].map(value => h('button', { key: value, type: 'button', disabled: busy,
+                    'aria-pressed': (settings.followUpMode ?? 'queue') === value,
+                    onClick: () => onSave({ followUpMode: value }) }, t('chat.' + value))))))),
 
           h('div', { className: 'bf-setting-section' },
             h('h2', { className: 'bf-setting-section-title' }, '权限'),
@@ -2104,14 +2197,200 @@
       )
     }
 
+    function cleanCommandText(command) {
+      return String(command || '')
+        .replace(/^"[^"]*\\(?:pwsh|powershell)\.exe"\s+(?:-NoProfile\s+)?-Command\s+/i, '')
+        .replace(/^(?:pwsh|powershell)(?:\.exe)?\s+(?:-NoProfile\s+)?-Command\s+/i, '')
+        .replace(/^\/bin\/(?:bash|sh|zsh)\s+-(?:l?c)\s+/i, '')
+        .replace(/\s+/g, ' ')
+        .trim()
+    }
+
+    function formatStepDuration(ms) {
+      if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 1000) return ''
+      const totalSeconds = Math.round(ms / 1000)
+      if (totalSeconds < 60) return totalSeconds + 's'
+      const minutes = Math.floor(totalSeconds / 60)
+      const seconds = totalSeconds % 60
+      return seconds ? minutes + 'm ' + seconds + 's' : minutes + 'm'
+    }
+
+    function mergeConversationMessages(prev, incoming) {
+      if (!Array.isArray(incoming) || !incoming.length) return prev
+      const next = prev.slice()
+      for (const item of incoming) {
+        if (item?.role === 'step-update' && item.id) {
+          for (let i = next.length - 1; i >= 0; i--) {
+            const existing = next[i]
+            if (existing?.role === 'step' && existing.id === item.id) {
+              const durationMs = typeof item.durationMs === 'number'
+                ? item.durationMs
+                : (typeof item.at === 'number' && typeof existing.at === 'number'
+                  ? Math.max(0, item.at - existing.at) : existing.durationMs)
+              next[i] = {
+                ...existing,
+                ...(item.kind ? { kind: item.kind } : {}),
+                status: item.status || 'completed',
+                ...(typeof item.exitCode === 'number' ? { exitCode: item.exitCode } : {}),
+                ...(durationMs !== undefined ? { durationMs } : {}),
+              }
+              break
+            }
+          }
+          continue
+        }
+        next.push(item)
+      }
+      return next
+    }
+
+    function groupTimelineEntries(messages, active) {
+      const entries = []
+      if (!Array.isArray(messages)) return entries
+      for (let i = 0; i < messages.length; i++) {
+        const msg = messages[i]
+        if (!msg) continue
+        if (msg.role === 'user' || msg.role === 'assistant' || msg.role === 'error') {
+          entries.push({ type: 'message', key: 'msg-' + i, role: msg.role, text: msg.text })
+          continue
+        }
+        if (msg.role !== 'step') continue
+        const kind = msg.kind || 'command'
+        const status = !active && msg.status === 'running' ? 'completed' : (msg.status || 'completed')
+        const step = { ...msg, kind, status, stepKey: msg.id || ('step-' + i) }
+        const last = entries.at(-1)
+        if (last?.type === 'step-group' && last.kind === kind) {
+          last.steps.push(step)
+          if (status === 'running') last.running = true
+        } else {
+          entries.push({
+            type: 'step-group',
+            kind,
+            groupKey: msg.id || ('group-' + i),
+            steps: [step],
+            running: status === 'running',
+          })
+        }
+      }
+      return entries
+    }
+
+    function stepIcon(kind) {
+      if (kind === 'image') {
+        return h('svg', { width: 14, height: 14, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 1.35, 'aria-hidden': true },
+          h('rect', { x: 1.5, y: 2.5, width: 13, height: 11, rx: 2 }),
+          h('circle', { cx: 5.5, cy: 6, r: 1.1 }),
+          h('path', { d: 'M2.5 11.5 6 8l2.5 2.5 2-2 3 3' }))
+      }
+      if (kind === 'change') {
+        return h('svg', { width: 14, height: 14, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 1.35, 'aria-hidden': true },
+          h('path', { d: 'M3.5 2h6l3 3v9h-9z' }),
+          h('path', { d: 'M9.5 2v3h3M5.5 8.5h5M5.5 11h3.5' }))
+      }
+      if (kind === 'mcp') {
+        return h('svg', { width: 14, height: 14, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 1.35, 'aria-hidden': true },
+          h('path', { d: 'M10.5 2.5a3 3 0 0 0-3.7 3.7L2.7 10.3a1.2 1.2 0 1 0 1.7 1.7l4.1-4.1a3 3 0 0 0 3.7-3.7l-1.5 1.5-1.7-1.7z' }))
+      }
+      return h('svg', { width: 14, height: 14, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 1.35, 'aria-hidden': true },
+        h('rect', { x: 1.5, y: 1.5, width: 13, height: 13, rx: 3 }),
+        h('path', { d: 'M4.5 5.5 7 8l-2.5 2.5M8 10.5h3.5' }))
+    }
+
+    function stepChevron() {
+      return h('svg', { className: 'chat-step-chevron', width: 13, height: 13, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 1.5, 'aria-hidden': true },
+        h('path', { d: 'M4.5 6.5 8 10l3.5-3.5' }))
+    }
+
+    function stepLabel(step) {
+      const dur = formatStepDuration(step.durationMs)
+      if (step.kind === 'mcp') {
+        const prefix = step.status === 'running' ? '正在调用工具 '
+          : step.status === 'failed' ? (dur ? '已在 ' + dur + ' 内调用工具（失败） ' : '调用工具失败 ')
+          : (dur ? '已在 ' + dur + ' 内调用工具 ' : '已调用工具 ')
+        return { prefix, summary: String(step.text || '').trim(), raw: String(step.text || '') }
+      }
+      if (step.kind === 'change') {
+        const verb = step.changeKind === 'add' ? '已新增文件 ' : step.changeKind === 'delete' ? '已删除文件 ' : '已修改文件 '
+        return { prefix: verb, summary: String(step.text || '').trim(), raw: String(step.text || '') }
+      }
+      if (step.kind === 'image') {
+        const prefix = step.status === 'running' ? '正在查看图像 ' : '已查看图像 '
+        return { prefix, summary: String(step.text || '').trim(), raw: String(step.text || '') }
+      }
+      const summary = cleanCommandText(step.text)
+      const prefix = step.status === 'running' ? '正在运行 '
+        : step.status === 'failed' ? (dur ? '已在 ' + dur + ' 内运行（失败） ' : '运行失败 ')
+        : (dur ? '已在 ' + dur + ' 内运行 ' : '已运行 ')
+      return { prefix, summary, raw: String(step.text || '') }
+    }
+
+    function StepRow({ step, expanded, onToggle }) {
+      const { prefix, summary, raw } = stepLabel(step)
+      const dur = formatStepDuration(step.durationMs)
+      const metaParts = []
+      if (step.status === 'running') metaParts.push('执行中')
+      else if (step.status === 'failed') metaParts.push('执行失败')
+      if (dur) metaParts.push('耗时 ' + dur)
+      if (typeof step.exitCode === 'number') metaParts.push('退出码 ' + step.exitCode)
+      if (step.kind === 'change' && step.changeKind) {
+        const kindMap = { add: '新增', delete: '删除', update: '修改' }
+        metaParts.push('类型：' + (kindMap[step.changeKind] || step.changeKind))
+      }
+      return h('div', { className: 'chat-step-item' + (step.status === 'running' ? ' is-running' : '') + (step.status === 'failed' ? ' is-failed' : '') },
+        h('button', {
+          type: 'button',
+          className: 'chat-step-row',
+          'aria-expanded': expanded,
+          title: summary || raw,
+          onClick: onToggle,
+        },
+          stepIcon(step.kind),
+          h('span', { className: 'chat-step-text' },
+            h('span', { className: 'chat-step-prefix' }, prefix),
+            h('span', { className: 'chat-step-summary' }, summary || raw)),
+          step.status === 'running' && h('span', { className: 'chat-pulse', 'aria-hidden': true })),
+        expanded && h('div', { className: 'chat-step-detail' },
+          metaParts.length > 0 && h('div', { className: 'chat-step-meta' },
+            metaParts.map((part, idx) => h('span', { key: idx }, part))),
+          h('pre', { className: 'chat-step-code' }, raw)))
+    }
+
+    function ExecutionStepGroup({ group, expanded, onToggleGroup, stepOpen, onToggleStep }) {
+      const count = group.steps.length
+      if (group.kind === 'command' && count === 1 && group.running) {
+        const only = group.steps[0]
+        return h('div', { className: 'chat-steps chat-steps-single' },
+          h(StepRow, { step: only, expanded: !!stepOpen[only.stepKey], onToggle: () => onToggleStep(only.stepKey) }))
+      }
+      const title = group.kind === 'image' ? ('已查看 ' + count + ' 张图像')
+        : group.kind === 'change' ? ('已修改 ' + count + ' 个文件')
+        : group.kind === 'mcp' ? (group.running ? '正在调用工具' : (!expanded && count > 1 ? '调用了 ' + count + ' 个工具' : '调用了工具'))
+        : (group.running ? '正在运行命令' : (!expanded && count > 1 ? '运行了 ' + count + ' 条命令' : '运行了命令'))
+      return h('div', { className: 'chat-steps' + (group.running ? ' is-running' : '') },
+        h('button', {
+          type: 'button',
+          className: 'chat-steps-toggle',
+          'aria-expanded': expanded,
+          onClick: onToggleGroup,
+        },
+          stepIcon(group.kind),
+          h('span', null, title),
+          stepChevron()),
+        expanded && h('div', { className: 'chat-steps-list' },
+          group.steps.map(step => h(StepRow, {
+            key: step.stepKey,
+            step,
+            expanded: !!stepOpen[step.stepKey],
+            onToggle: () => onToggleStep(step.stepKey),
+          }))))
+    }
+
     function ConversationActivity({ command, preparing }) {
       if (!command) return h('div', { className: 'chat-activity', role: 'status' },
         h('span', { className: 'chat-pulse', 'aria-hidden': true }), preparing ? '正在准备修复…' : '思考中…')
-      const preview = command.replace(/^"[^"]*\\(?:pwsh|powershell)\.exe" -Command /i, '').replace(/\s+/g, ' ').trim()
+      const preview = cleanCommandText(command)
       return h('div', { className: 'chat-activity', role: 'status' },
-        h('svg', { width: 14, height: 14, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', 'aria-hidden': true },
-          h('rect', { x: 1.5, y: 1.5, width: 13, height: 13, rx: 3 }),
-          h('path', { d: 'M4.5 5.5 7 8l-2.5 2.5M8 10.5h3.5' })),
+        stepIcon('command'),
         h('span', { title: preview }, '正在运行 ', preview))
     }
 
@@ -2127,18 +2406,56 @@
         h('path', { d: path }))
     }
 
-    function ComposerMenu({ label, title, caption, choices, value, onChange, disabled, children, kind }) {
+    function ReasoningCard({ caption, reasoning, onEffort, onModels }) {
+      const { levels, current, name, preferred, stellar } = reasoning
+      const hasPersistent = levels.includes('persistent') && levels.length > 2
+      const persistent = hasPersistent && current === 'persistent'
+      const stops = hasPersistent ? levels.filter(level => level !== 'persistent') : levels
+      const prior = useRef(preferred)
+      // An unknown CLI default gets its own position until the user chooses a level.
+      const values = preferred ? stops : ['', ...stops]
+      const level = persistent ? (values.includes(prior.current) ? prior.current : stops.at(-1)) : current
+      const index = values.indexOf(level)
+      const max = values.length - 1
+      function togglePersistent() {
+        if (!persistent) prior.current = current
+        onEffort(persistent ? level : 'persistent')
+      }
+      return h('div', { className: 'chat-options chat-effort', role: 'group', 'aria-label': '模型与思考强度', tabIndex: -1 },
+        h('strong', null, name),
+        h('button', { type: 'button', onClick: onModels, title: '选择修复模型' },
+          h('span', null, caption), chatIcon('M9 6l6 6-6 6')),
+        h('div', { className: 'effort-controls' },
+          h('div', { className: 'effort-track', style: { '--progress': index / max } },
+            !stellar && h('div', { className: 'effort-ticks', 'aria-hidden': true },
+              values.map((value, i) => h('i', { key: value, 'data-filled': i < index }))),
+            h('input', { type: 'range', min: 0, max, step: 1, value: index, autoFocus: true,
+              'aria-label': '思考强度', 'aria-valuetext': name,
+              onPointerDown: event => { event.currentTarget.dataset.pointer = '' },
+              onKeyDown: event => { delete event.currentTarget.dataset.pointer },
+              onBlur: event => { delete event.currentTarget.dataset.pointer },
+              onChange: event => onEffort(values[event.target.valueAsNumber]) })),
+          hasPersistent && h('button', { type: 'button', className: 'effort-persistent',
+            'aria-label': '持续思考', 'aria-pressed': persistent, title: '持续思考（Persistent）', onClick: togglePersistent },
+            chatIcon('M12 12C9 8 8 8 6 8a4 4 0 1 0 0 8c2 0 3 0 6-4s4-4 6-4a4 4 0 1 1 0 8c-2 0-3 0-6-4'))))
+    }
+
+    function ComposerMenu({ label, title, caption, choices, value, onChange, disabled, children, kind, reasoning, onEffort }) {
       const [open, setOpen] = useState(false)
+      const [showModels, setShowModels] = useState(false)
+      useEffect(() => { if (disabled) setOpen(false) }, [disabled])
+      const name = reasoning?.name
+      const summary = caption + (name ? ' ' + name : '')
       const button = useRef(null)
       const root = useRef(null)
       useEffect(() => {
         if (!open) return
-        const outside = event => { if (!root.current.contains(event.target)) setOpen(false) }
+        const outside = event => { if (!root.current?.contains(event.target)) setOpen(false) }
         document.addEventListener('pointerdown', outside)
         return () => document.removeEventListener('pointerdown', outside)
       }, [open])
       const close = () => { setOpen(false); button.current.focus() }
-      return h('div', { ref: root, className: 'chat-picker chat-' + kind,
+      return h('div', { ref: root, className: 'chat-picker chat-' + kind, 'data-stellar': reasoning?.stellar,
         onBlur: e => { if (!e.currentTarget.contains(e.relatedTarget)) setOpen(false) },
         onKeyDown: e => {
           if (open && e.key === 'Escape') {
@@ -2147,17 +2464,23 @@
             close()
           }
         } },
-        h('button', { ref: button, type: 'button', disabled, 'aria-label': label, 'aria-expanded': open,
-          title: label + ' · ' + caption, 'data-full': kind === 'access' && value === 'full',
-          onClick: () => setOpen(!open) }, caption),
-        open && h('div', { className: 'chat-options', role: 'group', 'aria-label': title },
-          h('div', { className: 'chat-options-title' }, title),
+        h('button', { ref: button, type: 'button', disabled, 'aria-label': label, 'aria-expanded': open && !disabled,
+          'aria-description': summary, title: label + ' · ' + summary, 'data-full': kind === 'access' && value === 'full',
+          onClick: () => { setShowModels(false); setOpen(!open) } },
+          h('span', null, caption), name && h('strong', null, name)),
+        open && !disabled && (reasoning?.adjustable && !showModels
+          ? h(ReasoningCard, { caption, reasoning, onEffort, onModels: () => setShowModels(true) })
+          : h('div', { className: 'chat-options', role: 'group', 'aria-label': title, tabIndex: -1 },
+          reasoning?.adjustable
+            ? h('button', { type: 'button', className: 'chat-model-back', autoFocus: true,
+              onClick: () => setShowModels(false) }, chatIcon('M15 6l-6 6 6 6'), summary)
+            : h('div', { className: 'chat-options-title' }, title),
           choices.map(item => h('button', { type: 'button', key: item.id, 'aria-pressed': item.id === value,
             'data-full': kind === 'access' && item.id === 'full',
             onClick: () => { onChange(item.id); close() } },
             h('span', null, item.name, item.hint && h('small', null, item.hint)),
             item.id === value && chatIcon('M5 12l4 4L19 6'))),
-          children))
+          children)))
     }
 
     function useDictation(input, setDraft, setError) {
@@ -2281,6 +2604,22 @@
         h(ReviewStats, file))
     }
 
+    // Exclude build artifacts (such as bin/*.dll and obj/*) from review display.
+    // Keep actual edits to source/config files and files explicitly declared in the repair report.
+    function isBuildOutput(file) {
+      if (file.declared) return false
+      if (/(^|\/)obj\//i.test(file.path)) return true
+      if (/(^|\/)bin\//i.test(file.path)) {
+        if (/\.(dll|pdb|exe|cache|obj|ilk|exp|lib|winmd|pri|nupkg|snupkg|deps\.json|runtimeconfig\.json|vshost\.exe|vshost\.exe\.manifest)$/i.test(file.path)) {
+          return true
+        }
+        if (file.untracked && (/(^|\/)bin\/(Debug|Release)\//i.test(file.path) || /(^|\/)运行目录\((Debug|Release)\)\/.*\/bin\//i.test(file.path))) {
+          return true
+        }
+      }
+      return false
+    }
+
     function ChangeSummary({ changes, openReview }) {
       const [expanded, setExpanded] = useState(true)
       const totals = changes.reduce((sum, file) => ({
@@ -2396,17 +2735,42 @@
         attrs: items.length ? { 'aria-controls': 'chat-options', 'aria-activedescendant': 'chat-option-' + current, 'aria-autocomplete': 'list' } : {} }
     }
 
+    function ContextRing({ usage, t }) {
+      const { usedTokens, maxTokens, compactions } = usage ?? {}
+      const percent = usedTokens != null && maxTokens > 0 ? Math.min(100, Math.round(usedTokens * 100 / maxTokens)) : null
+      function tokens(value) {
+        if (value == null) return t('chat.unknown')
+        if (value >= 1000000) return Number((value / 1000000).toFixed(2)) + 'M'
+        if (value >= 1000) return Number((value / 1000).toFixed(1)) + 'k'
+        return String(value)
+      }
+      const lines = [t('chat.context')]
+      if (percent != null) lines.push(text(t, 'chat.percent', { used: percent, remaining: 100 - percent }))
+      if (usedTokens == null && !maxTokens) lines.push(t('chat.unavailable'))
+      else lines.push(text(t, 'chat.tokens', { used: tokens(usedTokens), max: tokens(maxTokens) }))
+      if (compactions) lines.push(text(t, 'chat.compactions', { count: compactions }))
+      const circle = { cx: 10, cy: 10, r: 7, fill: 'none', strokeWidth: 2.6, pathLength: 100 }
+      return h('span', { className: 'chat-context', tabIndex: 0, role: 'img', 'aria-label': lines.join(' ') },
+        h('svg', { width: 17, height: 17, viewBox: '0 0 20 20', 'aria-hidden': true },
+          h('circle', { ...circle, stroke: '#d6d8dc', strokeDasharray: percent == null ? '10 5' : undefined }),
+          percent > 0 && h('circle', { ...circle, stroke: 'currentColor', strokeDasharray: percent + ' 100', transform: 'rotate(-90 10 10)' })),
+        h('span', { className: 'chat-context-tip', role: 'tooltip' }, lines.map((line, i) => h('span', { key: i }, line))))
+    }
+
     function ConversationPage({ bug, settings, sessionId, cwd, t, onBack, load, call }) {
       const list = useRef(null)
       const input = useRef(null)
       const follow = useRef(true)
       const cursor = useRef('')
       const [conversation, setConversation] = useState(null)
+      const [groupOpen, setGroupOpen] = useState({})
+      const [stepOpen, setStepOpen] = useState({})
       // Mount the review on first use, then keep scroll and folded files across toggles.
       const [reviewOpen, setReviewOpen] = useState(null)
       const [reviewTarget, setReviewTarget] = useState(null)
       const [draft, setDraft] = useState('')
       const [sending, setSending] = useState(false)
+      const [completing, setCompleting] = useState(false)
       const [readError, setReadError] = useState('')
       const [sendError, setSendError] = useState('')
       const picker = useRef(null)
@@ -2420,19 +2784,29 @@
         setSendError(result?.ok ? '' : '权限保存失败，请重试。')
       }
       const [model, setModel] = useState(settings.codexModel || '')
+      const [effort, setEffort] = useState(settings.codexReasoningEffort || '')
       const { catalog, refresh } = useModelCatalog()
       const models = catalog?.models ?? []
       const selected = models.find(item => item.id === model)
       const defaultModel = models.find(item => item.id === catalog?.defaultModel)
       const missing = model && catalog?.ok && !selected
+      const reasoning = reasoningFor(catalog, model, effort)
+      function changeModel(id) {
+        setEffort(reasoningFor(catalog, id, reasoning.override).override)
+        setModel(id)
+      }
       const voice = useDictation(input, setDraft, setSendError)
       const suggestions = useChatSuggestions(input, draft, setDraft, sending || voice.listening, sessionId, cwd, bug)
       const { key, conversationId } = bug
       const mode = conversation?.mode
       const status = conversation?.queued ? 'queued' : conversation?.status ?? bug.fix.status
       const active = status === 'running' || status === 'preparing'
-      const changes = !active && ['done', 'pending', 'applied', 'merged', 'conflict'].includes(bug.fix.status)
-        ? bug.fix.files : []
+      const changes = useMemo(() => {
+        if (active || !Array.isArray(bug.fix.files)) return []
+        // Keep tracked edits ahead of untracked build output.
+        return bug.fix.files.filter(file => !file.preExisting && !isBuildOutput(file))
+          .sort((a, b) => Number(a.untracked) - Number(b.untracked))
+      }, [active, bug.fix.files])
       const revision = bug.fix.baseSha + ':' + bug.fix.commitSha + ':' + bug.fix.endedAt
       function openReview(path) {
         if (voice.listening) voice.toggle()
@@ -2443,6 +2817,11 @@
       useEffect(() => {
         input.current.focus()
       }, [])
+
+      useEffect(() => {
+        setGroupOpen({})
+        setStepOpen({})
+      }, [key, conversationId])
 
       useEffect(() => {
         if (sending) return
@@ -2461,8 +2840,13 @@
             setConversation(prev => {
               if (prev?.version === data.version && prev.mode === data.mode && prev.status === data.status &&
                   prev.approval?.id === data.approval?.id &&
+                  JSON.stringify(prev.contextUsage) === JSON.stringify(data.contextUsage) &&
+                  prev.followUps?.length === data.followUps?.length &&
+                  !data.followUps?.some((item, i) => item.id !== prev.followUps[i].id) &&
                   prev.baseBranch === data.baseBranch && prev.landed === data.landed && prev.branch === data.branch && prev.error === data.error && prev.threadId === data.threadId && prev.runningTool === data.runningTool) return prev
-              const messages = data.append ? [...prev.messages, ...data.messages] : data.messages ?? prev?.messages ?? []
+              const messages = data.append
+                ? mergeConversationMessages(prev?.messages ?? [], data.messages)
+                : (data.messages ?? prev?.messages ?? []).filter(item => item?.role !== 'step-update')
               return { ...data, messages }
             })
           } catch (error) {
@@ -2473,6 +2857,9 @@
         void poll()
         return () => { controller.abort(); clearTimeout(timer) }
       }, [key, conversationId, cwd, sessionId, sending, active])
+
+      const timeline = useMemo(() => groupTimelineEntries(conversation?.messages, active), [conversation?.messages, active])
+      const hasRunningStep = timeline.some(entry => entry.type === 'step-group' && entry.running)
 
       React.useLayoutEffect(() => {
         if (follow.current) list.current.scrollTop = list.current.scrollHeight
@@ -2498,16 +2885,35 @@
           throw error
         }
       }
-      const canSend = !savingAccess && !sending && !readError && !missing && !voice.listening && !approval && !!settings.baseBranch &&
+      const followUpMode = settings.followUpMode === 'steer' ? 'steer' : 'queue'
+      const opposite = followUpMode === 'queue' ? 'steer' : 'queue'
+      const followUpHint = text(t, 'chat.followUpHint', { mode: t('chat.' + followUpMode), opposite: t('chat.' + opposite) })
+      async function manageFollowUp(id, action) {
+        setSending(true)
+        setSendError('')
+        try {
+          await postJson(sessionId, cwd, API.followUp, { key, conversationId, id, action })
+          void load()
+        } catch (error) {
+          setSendError(error.message)
+        } finally {
+          setSending(false)
+        }
+      }
+      const canSend = !savingAccess && !sending && !readError && !missing && !voice.listening && !!settings.baseBranch &&
         ['start', 'continue', 'steer'].includes(mode) && (draft.trim() !== '' || files.length > 0)
-      async function send() {
+      async function send(override = false) {
         if (!canSend) return
+        const action = mode === 'steer' ? (override ? opposite : followUpMode) : mode
         setSending(true)
         setSendError('')
         try {
           const uploads = await Promise.all(files.map(encodeChatFile))
           await postJson(sessionId, cwd, API.message, {
-            key, conversationId, text: draft, mode, files: uploads, access, codexModel: model || defaultModel?.id || '',
+            key, conversationId, text: draft, mode: action, files: uploads, access, codexModel: model,
+            // A resumed thread can retain the last turn's override. Send the displayed
+            // default too when the catalog confirms it is adjustable.
+            codexReasoningEffort: catalog?.ok ? (reasoning.adjustable ? reasoning.current : '') : undefined,
           })
           follow.current = true
           setFiles([])
@@ -2521,13 +2927,30 @@
         }
       }
       const hint = !settings.baseBranch ? '请先检出项目的本地分支并刷新。'
-        : mode === 'steer' ? '发送后会中断本轮，保留改动并在同一工作区继续。'
+        : mode === 'steer' ? followUpHint
         : status === 'queued' ? '已加入自动修复队列，空出并行名额后会自动开始。'
         : mode === 'busy' ? '任务处理中，关闭窗口后仍会继续。'
         : mode === 'conflict' ? '请先处理或中止当前合并冲突。'
         : mode === 'applied' ? '请先合并到基线或撤回该修复，再继续修改。'
         : settings.autoApply ? 'AI 在独立工作区修改代码，自动提交到当前分支 ' + settings.baseBranch + '，不推送。'
         : 'AI 可在独立工作区修改代码，修复后由你手动合入。'
+      const canCompleteManual = !active && !sending && !completing && !approval &&
+        !['applied', 'merged', 'resolved', 'conflict', 'queued'].includes(status) &&
+        (Boolean(bug.fix.worktree) || status !== 'idle')
+      async function completeManualFix() {
+        if (!canCompleteManual) return
+        setCompleting(true)
+        setSendError('')
+        try {
+          await postJson(sessionId, cwd, API.markFixed, { key })
+          void load()
+        } catch (error) {
+          setSendError(error.message)
+          void load()
+        } finally {
+          setCompleting(false)
+        }
+      }
       const reviewLabel = reviewOpen ? '收起复核面板' : '展开复核面板'
       return h('section', { className: 'bf-chat' + (reviewOpen ? ' reviewing' : ''), 'aria-labelledby': 'chat-heading' },
         h('header', null,
@@ -2542,6 +2965,12 @@
               status === 'merged' && conversation.landed
                 ? conversation.baseBranch + ' · 本地提交 ' + conversation.landed.slice(0, 8)
                 : '任务分支 ' + conversation.branch)),
+          canCompleteManual && h(Button, {
+            variant: 'soft',
+            disabled: completing,
+            title: '提交工作区改动（跳过 bin 下 dll 等产物）并 cherry-pick 到项目当前分支（不推送）',
+            onClick: completeManualFix,
+          }, completing ? '提交合入中…' : '手动修复完成'),
           conversation?.threadId && h('a', { className: 'bf-btn chat-client-link',
             href: 'codex://threads/' + encodeURIComponent(conversation.threadId) }, '在 Codex 中打开'),
           h('button', { type: 'button', className: 'review-toggle', title: reviewLabel,
@@ -2554,12 +2983,20 @@
             follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 50
           } },
           !conversation && h('div', { className: 'chat-empty' }, readError ? '连接中断，正在自动重试…' : '正在读取对话…'),
-          conversation?.messages.length === 0 && !active && !changes.length && h('div', { className: 'chat-empty' }, '告诉 AI 要修改什么，也可以先提问。'),
-          conversation?.messages.map(({ role, text }, index) => ['user', 'assistant', 'error'].includes(role) &&
-            h('div', { key: index, className: 'chat-message chat-' + role,
-              'aria-label': role === 'user' ? '我' : role === 'error' ? '调用失败' : 'AI' }, text)),
+          timeline.length === 0 && conversation && !active && !changes.length && h('div', { className: 'chat-empty' }, '告诉 AI 要修改什么，也可以先提问。'),
+          timeline.map(entry => entry.type === 'step-group'
+            ? h(ExecutionStepGroup, {
+              key: entry.groupKey,
+              group: entry,
+              expanded: groupOpen[entry.groupKey] ?? true,
+              onToggleGroup: () => setGroupOpen(prev => ({ ...prev, [entry.groupKey]: !(prev[entry.groupKey] ?? true) })),
+              stepOpen,
+              onToggleStep: id => setStepOpen(prev => ({ ...prev, [id]: !prev[id] })),
+            })
+            : h('div', { key: entry.key, className: 'chat-message chat-' + entry.role,
+              'aria-label': entry.role === 'user' ? '我' : entry.role === 'error' ? '调用失败' : 'AI' }, entry.text)),
           changes.length > 0 && h(ChangeSummary, { key: revision, changes, openReview }),
-          conversation && active && !readError && !approval && h(ConversationActivity, {
+          conversation && active && !readError && !approval && !hasRunningStep && h(ConversationActivity, {
             command: conversation.runningTool, preparing: status === 'preparing',
           })),
         h('div', { className: 'chat-composer' },
@@ -2567,6 +3004,14 @@
           (sendError || readError || (status === 'pending' && conversation?.error)) &&
             h('div', { role: 'alert', className: 'bf-field-error' }, sendError || readError || conversation.error),
           missing && h('div', { role: 'alert', className: 'bf-field-error' }, '已选模型不在修复模型列表中，请重新选择。'),
+          conversation?.followUps?.length > 0 && h('div', { className: 'chat-queue', 'aria-live': 'polite' },
+            conversation.followUps.map(item => h('div', { key: item.id },
+              h('small', null, t('status.queued')),
+              h('span', { title: item.text }, item.text),
+              h('button', { type: 'button', disabled: sending || mode !== 'steer', onClick: () => manageFollowUp(item.id, 'steer') },
+                chatIcon('M9 7l-5 5 5 5M4 12h11a5 5 0 0 0 5-5V4'), t('chat.steer')),
+              h('button', { type: 'button', disabled: sending, 'aria-label': t('chat.cancelQueue'), title: t('chat.cancelQueue'),
+                onClick: () => manageFollowUp(item.id, 'cancel') }, chatIcon('M4 6h16M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7'))))),
           h('footer', {
             onDragOver: e => { if (e.dataTransfer.types.includes('Files')) e.preventDefault() },
             onDrop: e => { if (e.dataTransfer.files.length) { e.preventDefault(); addFiles(e.dataTransfer.files) } },
@@ -2577,7 +3022,7 @@
               h('button', { type: 'button', disabled: sending, 'aria-label': '移除 ' + file.name,
                 onClick: () => { setFiles(files.filter((_, index) => index !== i)); setSendError('') } }, '×')))),
           h('textarea', { ref: input, className: 'bf-textarea', rows: 2, maxLength: 4000, readOnly: sending || voice.listening,
-            'aria-label': '发送给 AI 的消息', placeholder: '随心输入，@ 引用文件或目录，/ 选择命令', title: 'Ctrl + Enter 发送', value: draft,
+            'aria-label': '发送给 AI 的消息', placeholder: '随心输入，@ 引用文件或目录，/ 选择命令', title: mode === 'steer' ? followUpHint : 'Ctrl + Enter 发送', value: draft,
             ...suggestions.attrs, onSelect: suggestions.track, onClick: suggestions.track, onBlur: suggestions.close,
             onChange: e => { setDraft(e.target.value); suggestions.track(e) },
             onKeyDown: e => {
@@ -2585,7 +3030,7 @@
               suggestions.onKeyDown(e)
               if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.nativeEvent.isComposing) {
                 e.preventDefault()
-                void send()
+                void send(true)
               }
             } }),
           suggestions.popup,
@@ -2601,14 +3046,16 @@
               'aria-label': voice.listening ? '停止语音识别' : '语音识别', onClick: voice.toggle,
               title: voice.listening ? '停止语音识别' : '语音输入（普通话，浏览器可能使用在线识别服务）' },
               chatIcon(voice.listening ? 'M6 6h12v12H6z' : 'M9 5a3 3 0 0 1 6 0v6a3 3 0 0 1-6 0zM5 10v1a7 7 0 0 0 14 0v-1M12 18v4')),
+            settings.showContextUsage !== false && h(ContextRing, { usage: conversation?.contextUsage, t }),
             h(ComposerMenu, { kind: 'model', label: '缺陷修复模型', title: '选择修复模型',
-              caption: selected?.name || model || defaultModel?.name || '默认模型',
+              caption: compactModelName(selected?.name || model || defaultModel?.name || '默认模型'),
               choices: [{ id: '', name: '跟随 Codex 默认', hint: defaultModel?.name }, ...models],
-              value: model, onChange: setModel, disabled: sending },
+              value: model, onChange: changeModel, disabled: sending, reasoning, onEffort: setEffort },
               catalog?.error && h('small', null, catalog.error),
-              h('button', { type: 'button', disabled: !catalog, onClick: refresh }, catalog ? '刷新模型' : '加载中…')),
-            h('button', { type: 'button', className: 'chat-icon chat-send', disabled: !canSend, onClick: send,
-              'aria-label': sending ? '发送中' : '发送', title: '发送 (Ctrl + Enter)' }, chatIcon('M12 20V4M5 11l7-7 7 7')))),
+              h('button', { type: 'button', 'aria-disabled': !catalog, onClick: catalog ? refresh : undefined },
+                catalog ? '刷新模型' : '加载中…')),
+            h('button', { type: 'button', className: 'chat-icon chat-send', disabled: !canSend, onClick: () => send(),
+              'aria-label': sending ? '发送中' : '发送', title: mode === 'steer' ? followUpHint : '发送 (Ctrl + Enter)' }, chatIcon('M12 20V4M5 11l7-7 7 7')))),
           h('div', { className: 'chat-hint', role: 'status' }, voice.listening ? '正在聆听… ' + voice.preview : hint)),
         h('aside', { id: 'chat-review', hidden: !reviewOpen, 'aria-label': '代码复核' },
           reviewOpen !== null && (changes.length ? h(ReviewPanel, { key: revision, changes, sessionId, cwd, bugKey: key, t,
@@ -2621,7 +3068,7 @@
      * @param {object} props - block facts.
      * @returns {object} element.
      */
-    function BugBlock({ bug, t, busy, ready, settings, integrationActive, sessionId, cwd, onFix, onStopOne, onRetry, onMerge, onDiscard, onMarkFixed, onDelete, onWithdraw, onOpenDiff, onContinue, onEditDefect, onConversation, showReply, queued }) {
+    function BugBlock({ bug, t, busy, ready, settings, integrationActive, sessionId, cwd, onFix, onStopOne, onRetry, onMerge, onDiscard, onMarkFixed, onDelete, onWithdraw, onContinue, onEditDefect, onConversation, showReply, queued }) {
       const fix = bug.fix
       const status = queued ? 'queued' : fix.status
       const isHandled = status === 'applied' || status === 'merged' || status === 'discarded' || status === 'resolved'
@@ -2641,7 +3088,6 @@
       const [editRemoveImages, setEditRemoveImages] = useState([])
       const [editError, setEditError] = useState('')
       const [liveOpen, setLiveOpen] = useState(false)
-      const [liveData, setLiveData] = useState(null)
       const [confirmDiscard, setConfirmDiscard] = useState(false)
       const [confirmDelete, setConfirmDelete] = useState(false)
       const [confirmRetry, setConfirmRetry] = useState(false)
@@ -2651,27 +3097,6 @@
       const [guidanceError, setGuidanceError] = useState('')
       const running = status === 'preparing' || status === 'running'
       const now = useTick(running)
-      useEffect(() => {
-        if (!liveOpen || !running || typeof sessionId !== 'string' || sessionId === '' || typeof cwd !== 'string' || cwd === '') {
-          return undefined
-        }
-        let cancelled = false
-        const fetchActivity = async () => {
-          try {
-            const response = await fetch(withProject(`${API.activity}?${queryString({ sessionId, cwd, key: bug.key })}`))
-            const payload = await response.json()
-            if (!cancelled && response.ok && payload?.ok === true) setLiveData(payload)
-          } catch {
-            // best-effort live polling
-          }
-        }
-        void fetchActivity()
-        const timer = setInterval(() => { void fetchActivity() }, 2000)
-        return () => {
-          cancelled = true
-          clearInterval(timer)
-        }
-      }, [liveOpen, running, sessionId, cwd, bug.key])
       const meta = STATUS_META[status] ?? STATUS_META.idle
       const id = bug.id !== '' ? `#${bug.id}` : t('bug.noId')
       const hasChanges = (Array.isArray(fix.files) && fix.files.length > 0) || fix.commitSha !== ''
@@ -2684,9 +3109,6 @@
       const canMarkFixed = (status === 'idle' || status === 'stopped' || status === 'failed' || status === 'question') && !busy
       const canDelete = !queued && !running && status !== 'applied' && status !== 'conflict' && !busy
       const canWithdraw = status === 'applied' && integrationActive === true && !busy
-      const files = Array.isArray(fix.files) ? fix.files : []
-      const shownFiles = files.slice(0, FILE_DISPLAY_LIMIT)
-      const diffAvailable = fix.baseSha !== '' && (fix.commitSha !== '' || fix.worktree !== '')
       const headingId = `bf-bug-${bug.key}-title`
       const verifyOn = settings.verify === true && (fix.verificationVerdict === 'pass' || fix.verificationVerdict === 'fail' || fix.verification !== '')
       const showApplyHint = status === 'done' && settings.autoApply === false
@@ -2724,7 +3146,6 @@
           ),
           h('div', { className: 'bf-row bf-row--tight bf-bug-actions' },
             chatButton,
-            files.length > 0 && h('span', { className: 'bf-muted' }, text(t, 'bug.filesCount', { count: files.length })),
             h('span', { className: 'bf-muted bf-collapse-hint' }, t('action.expand')),
           ),
           ),
@@ -2793,9 +3214,9 @@
             }, t('action.editDesc')),
             canApply && h(Button, {
               onClick: () => onMerge(bug),
-              title: t('action.applyToBranchHint'),
-              ariaLabel: `${t('action.applyToBranch')} ${id}`,
-            }, t('action.applyToBranch')),
+              title: settings.autoApply ? t('action.mergeHint') : t('action.applyToBranchHint'),
+              ariaLabel: `${settings.autoApply ? t('action.merge') : t('action.applyToBranch')} ${id}`,
+            }, settings.autoApply ? t('action.merge') : t('action.applyToBranch')),
             canRetry && !confirmRetry && h(Button, {
               variant: 'ghost',
               onClick: () => setConfirmRetry(true),
@@ -2826,6 +3247,7 @@
             canMarkFixed && h(Button, {
               variant: 'ghost',
               onClick: () => onMarkFixed(bug),
+              title: fix.worktree ? '提交工作区改动（跳过 bin 下 dll 等产物）并 cherry-pick 到项目当前分支（不推送）' : undefined,
               ariaLabel: `${t('action.markFixed')} ${id}`,
             }, t('action.markFixed')),
             canDelete && !confirmDelete && h(Button, {
@@ -2992,22 +3414,9 @@
         running && liveOpen && h('div', { className: 'bf-detail', role: 'region', 'aria-label': t('bug.liveTitle') },
           h('div', { className: 'bf-row bf-row--between' },
             h('span', { className: 'bf-settings-title' }, t('bug.liveTitle')),
-            (liveData?.childSessionId || fix.childSessionId) !== '' && h('code', { className: 'bf-code' }, liveData?.childSessionId || fix.childSessionId),
+            fix.childSessionId !== '' && h('code', { className: 'bf-code' }, fix.childSessionId),
           ),
           h('div', { className: 'bf-muted' }, status === 'preparing' ? t('bug.livePhasePreparing') : t('bug.livePhaseRunning')),
-          (Array.isArray(liveData?.files) && liveData.files.length > 0)
-            ? h('div', { className: 'bf-file-list' }, liveData.files.slice(0, FILE_DISPLAY_LIMIT).map(file => h('button', {
-              key: file.path,
-              type: 'button',
-              className: 'bf-file',
-              title: file.path,
-              onClick: () => onOpenDiff(bug, file.path),
-            },
-            h('span', { className: 'bf-file-path' }, file.display),
-            h('span', { className: 'bf-file-add' }, `+${file.added}`),
-            h('span', { className: 'bf-file-del' }, `-${file.deleted}`),
-            )))
-            : h('div', { className: 'bf-muted' }, t('bug.liveNoChanges')),
           h('div', { className: 'bf-guidance', style: { marginTop: '6px' } },
             h('textarea', {
               className: 'bf-textarea',
@@ -3090,25 +3499,6 @@
           className: `bf-bug-note bf-bug-note--${meta.tone}`,
         }, fix.error !== '' ? fix.error : fix.detail),
         status === 'conflict' && h('div', { className: 'bf-muted' }, t('merge.title')),        showApplyHint && h('div', { className: 'bf-muted' }, t('bug.autoApplyOff')),
-        files.length > 0 && h('div', { className: 'bf-files' },
-          h('div', { className: 'bf-files-head' },
-            h('span', { className: 'bf-muted' }, `${t('bug.files')} · ${text(t, 'bug.filesCount', { count: files.length })}`),
-            files.length > FILE_DISPLAY_LIMIT && h('span', { className: 'bf-muted' }, text(t, 'bug.filesTruncated', { shown: FILE_DISPLAY_LIMIT, count: files.length })),
-            diffAvailable && h('span', { className: 'bf-muted' }, t('bug.diffHint')),
-          ),
-          h('div', { className: 'bf-file-list' }, shownFiles.map(file => h('button', {
-            key: file.path,
-            type: 'button',
-            className: 'bf-file',
-            title: diffAvailable ? file.path : t('diff.missing'),
-            disabled: !diffAvailable,
-            onClick: () => onOpenDiff(bug, file.path),
-          },
-          h('span', { className: 'bf-file-path' }, file.display),
-          h('span', { className: 'bf-file-add' }, `+${file.added}`),
-          h('span', { className: 'bf-file-del' }, `-${file.deleted}`),
-          ))),
-        ),
         h('button', {
           type: 'button',
           className: 'bf-detail-toggle',
@@ -3527,26 +3917,6 @@
           await call(API.cleanupDismiss, {}, t('notice.cleanupDismissed'))
         }, [call, t])
 
-        const onOpenDiff = useCallback((bug, file) => {
-          if (typeof ctx.sidebarRight?.openTab !== 'function') {
-            setActionError('差异窗口不可用')
-            return
-          }
-          try {
-            ctx.sidebarRight.openTab(DIFF_KIND, {
-              params: {
-                sessionId,
-                cwd,
-                key: bug.key,
-                file,
-                bugId: bug.id,
-                bugTitle: bug.title,
-              },
-            })
-          } catch (error) {
-            setActionError(error instanceof Error ? error.message : String(error))
-          }
-        }, [ctx, cwd, sessionId, setActionError])
 
         const onImportClick = useCallback(() => {
           if (fileInputRef.current !== null) fileInputRef.current.click()
@@ -3670,15 +4040,6 @@
             h('div', { className: 'bf-scroll' }, h(EmptyState, { title: t('empty.loading'), detail: t('empty.cwdUnknown'), t })))
         }
 
-        const expandSidebarButton = sidebarCollapsed && h('button', {
-          type: 'button',
-          className: 'bf-sidebar-toggle',
-          onClick: toggleSidebar,
-          'aria-label': '展开侧边栏',
-          'aria-expanded': 'false',
-          title: '展开侧边栏',
-        }, navIcon('sidebar', false))
-
         const statusBanners = h(React.Fragment, null,
           actionError !== '' && h('div', { className: 'bf-banner bf-banner--error', role: 'alert' },
             h('span', { className: 'bf-banner-text' }, `${t('error.title')}：${actionError}`),
@@ -3693,7 +4054,6 @@
         const header = h('header', { className: 'bf-head' },
           h('div', { className: 'bf-row bf-row--between' },
             h('div', { className: 'bf-row bf-row--tight' },
-              expandSidebarButton,
               h('img',{src:'icon.svg',width:32,height:32,alt:''}), h('span', { className: 'bf-title' }, t('page.title')),
             ),
             h('div', { className: 'bf-row bf-row--tight' },
@@ -3957,17 +4317,13 @@
               onMarkFixed,
               onDelete,
               onWithdraw,
-              onOpenDiff,
               onContinue,
               onEditDefect,
             })),
           ))
         }
 
-        const subhead = (sidebarCollapsed || actionError !== '' || (snap.error !== '' && data !== null)) && h('div', { className: 'bf-subhead' },
-          sidebarCollapsed && h('div', { className: 'bf-row bf-row--tight' },
-            expandSidebarButton,
-          ),
+        const subhead = (actionError !== '' || (snap.error !== '' && data !== null)) && h('div', { className: 'bf-subhead' },
           statusBanners,
         )
 
@@ -4586,7 +4942,7 @@
       const res = await fetch('project')
       if (!res.ok) throw Error('工作台已关闭，请重新打开。')
       const {cwd,id,layout,projects} = await res.json()
-      activeProjectId = id || ''
+      defaultProjectId = activeProjectId = id || ''
       if (cwd) document.title = cwd.split(/[\\/]/).pop() + ' · ' + t('page.title')
       preferredLayout=layout==='stack'?'stack':'side'
       const View = createView(t,{sidebarRight})

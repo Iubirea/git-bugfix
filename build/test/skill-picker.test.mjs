@@ -18,7 +18,9 @@ test('左侧栏伸缩、三页签切换、技能开关与设置即时保存', { 
     await writeFile(path.join(skillDir, 'alpha-fix', 'SKILL.md'), '---\nname: Alpha 修复技能\ndescription: 用于测试自动修复流程\n---\n内容 A\n')
     await writeFile(path.join(skillDir, 'beta-check', 'SKILL.md'), '---\nname: Beta 校验技能\ndescription: 用于测试校验逻辑\n---\n内容 B\n')
 
-    session = await serve(repo.root, () => assert.fail('不应启动修复'))
+    session = await serve(repo.root, () => assert.fail('不应启动修复'), {
+      globalConfigDir: path.join(repo.root, '.git', 'test-settings'),
+    })
     browser = await chromium.launch({ channel: 'msedge', headless: true })
     const page = await browser.newPage({ viewport: { width: 1544, height: 820 } })
     await page.route('**/api/git-bugfix/models', route => route.fulfill({ json: { ok: true, models: [{ id: 'gpt-5', name: 'GPT-5' }] } }))
@@ -36,11 +38,18 @@ test('左侧栏伸缩、三页签切换、技能开关与设置即时保存', { 
 
     // 2. 侧边栏支持伸缩与展开
     await sidebar.getByRole('button', { name: '收起侧边栏' }).click()
-    await sidebar.waitFor({ state: 'hidden' })
-    const expandBtn = page.getByRole('button', { name: '展开侧边栏' })
+    const expandBtn = sidebar.getByRole('button', { name: '展开侧边栏' })
     await expandBtn.waitFor()
+    assert.ok((await sidebar.boundingBox()).width <= 64)
+    assert.equal(await sidebar.locator('.bf-nav-label, .bf-nav-count, .bf-project-name').count(), 0)
+    for (const tab of [skillsTab, settingsTab, bugfixTab]) {
+      assert.ok(await tab.locator('.bf-nav-icon svg').isVisible())
+      await tab.click()
+      assert.equal(await tab.getAttribute('aria-selected'), 'true')
+    }
     await expandBtn.click()
-    await sidebar.waitFor()
+    await sidebar.locator('.bf-projects-title').waitFor()
+    assert.equal(await sidebar.locator('.bf-nav-label').count(), 3)
 
     // 3. 切换到“技能”页签：搜索栏左侧有一键勾选/取消勾选按钮，支持单项开关和一键全选/取消全选
     await skillsTab.click()

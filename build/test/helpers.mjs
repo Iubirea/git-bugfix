@@ -175,7 +175,7 @@ export async function makeTempRepo() {
   await runCommand('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@localhost', 'commit', '--quiet', '-m', 'init'], root)
   return {
     root,
-    dispose: async () => { await rm(root, { recursive: true, force: true }) },
+    dispose: async () => { await rm(root, { recursive: true, force: true, maxRetries: 5 }) },
   }
 }
 

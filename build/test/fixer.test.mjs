@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { buildFixPrompt, interpretResult, looksLikePermissionIssue, verificationVerdict } from '../../desktop/plugins/git-bugfix/skills/bugfix/scripts/lib/fixer.js'
+import { buildFixPrompt, interpretResult, looksLikeNonFatalBuildIssue, looksLikePermissionIssue, verificationVerdict } from '../../desktop/plugins/git-bugfix/skills/bugfix/scripts/lib/fixer.js'
 
 test('对话命令按开头完整单词识别，引用按工作区路径读取', () => {
   assert.match(prompt({ guidance: '/init' }), /创建 AGENTS.md/)
@@ -121,4 +121,15 @@ test('权限问题识别', () => {
   assert.equal(looksLikePermissionIssue('EPERM: access is denied'), true)
   assert.equal(looksLikePermissionIssue('沙箱拒绝写入'), true)
   assert.equal(looksLikePermissionIssue('编译错误'), false)
+})
+
+test('文件占用与自动编译失败不归类为无法修复', () => {
+  assert.equal(looksLikeNonFatalBuildIssue('MSB3021: 无法复制文件，文件被占用'), true)
+  assert.equal(looksLikeNonFatalBuildIssue('因文件占用导致自动编译失败'), true)
+  assert.equal(looksLikeNonFatalBuildIssue('The process cannot access the file because it is being used by another process'), true)
+  assert.equal(looksLikeNonFatalBuildIssue('dotnet build failed with 1 error'), true)
+  assert.equal(looksLikeNonFatalBuildIssue('缺陷描述不成立，仓库中不存在该模块'), false)
+  const text = prompt({ verify: true })
+  assert.match(text, /文件占用.*不要报 `failed`/)
+  assert.match(text, /仅限缺陷本身确实无法修复/)
 })

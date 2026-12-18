@@ -1,4 +1,5 @@
 import {report} from './errors.js'
+import { compatibleEffort, normalizeEffort } from './reasoning.js'
 /**
  * Defect fix orchestration.
  *
@@ -33,7 +34,8 @@ import {
   abortMergeIn,
   branchHead,
   branchState,
-  changedFiles,
+  checkoutBaseline,
+  repairFiles,
   cherryPick,
   commitAll,
   conflictedFiles,
@@ -45,6 +47,7 @@ import {
   fileDiff,
   git,
   headSha,
+  isExcludedBuildFile,
   listWorktrees,
   mergeBranch,
   pendingOperation,
@@ -61,7 +64,7 @@ import {
   mimeForPath,
   resolveExportFolder,
 } from './folder.js'
-import { importSkillFromBytes, importSkillFromFolder, readSkillBody } from './skills.js'
+import { collectDisabledSkillPaths, importSkillFromBytes, importSkillFromFolder, readSkillBody } from './skills.js'
 import {
   GlobalSlotLimiter,
   repairSettings,
@@ -108,6 +111,22 @@ const BRIEF_SCHEMA = {
   additionalProperties: false,
 }
 
+function recordGuidance(record, bug, text, source) {
+  const saved = appendMessage(record.root, bug, 'user', text, source)
+  bug.fix.guidance = [...(bug.fix.guidance ?? []), { at: Date.now(), text }].slice(-20)
+  return saved
+}
+
+function attachmentCount(record, bug) {
+  const queue = record.runtime.active.get(bug.key)?.followUps ?? []
+  return bug.fix.attachments.length + queue.reduce((count, item) => count + item.attachments.length, 0)
+}
+
+async function removeQueuedFiles(record, items) {
+  await Promise.all(items.flatMap(item => item.attachments.map(file =>
+    removeAttachment(record.root, file.path).catch(error => report('attachment', error)))))
+}
+
 function conversationMode(record, bug) {
   const active = record.runtime.active.get(bug.key)
   if (active) return active.acceptingGuidance && !active.controller.signal.aborted ? 'steer' : 'busy'
@@ -125,9 +144,19 @@ async function checkTaskWorktree(record, bug, signal, expectedBranch) {
   const dir = await resolvePluginPath(record.root, worktree, 'worktrees')
   const entry = (await listWorktrees(record.root, signal)).find(item => path.relative(item.path, dir) === '')
   if (!entry || entry.prunable || !existsSync(path.join(dir, '.git')) || entry.branch !== branch ||
-      !branch.startsWith('bugfix/') || entry.head !== (commitSha || baseSha) ||
+      !branch.startsWith('bugfix/') ||
       record.bugs.some(other => other.key !== bug.key && other.fix.branch === branch)) {
     throw new FixerError('invalid-worktree', '任务工作区已丢失或分支已变化，请检查工作区后重试')
+  }
+  const expectedHead = commitSha || baseSha
+  if (entry.head !== expectedHead) {
+    const ancestor = expectedHead
+      ? await git({ cwd: dir, args: ['merge-base', '--is-ancestor', expectedHead, entry.head], signal, timeoutMs: 20000 })
+      : { code: 1 }
+    if (ancestor.code !== 0) {
+      throw new FixerError('invalid-worktree', '任务工作区已丢失或分支已变化，请检查工作区后重试')
+    }
+    bug.fix.commitSha = entry.head
   }
 }
 
@@ -137,21 +166,47 @@ const cliThreads = new WeakMap()
 function transcript(record, bug, signal, entry) {
   let lastReply
   let lastWrite
+  let stepSeq = 0
   // Only the current turn owns live tool state. Parallel tools may finish out of order.
   const tools = new Map()
   entry.tools = tools
-  const onMessage = (role, text, id) => {
+  const onMessage = (role, text, id, meta) => {
     if (signal.aborted) return
     if (role === 'tool-end') {
-      tools.delete(id)
+      const stepId = id || [...tools.keys()].at(-1) || ''
+      const started = stepId ? tools.get(stepId) : undefined
+      if (stepId) tools.delete(stepId)
+      const now = Date.now()
+      const durationMs = typeof meta?.durationMs === 'number' && meta.durationMs >= 0
+        ? meta.durationMs
+        : (started?.at ? Math.max(0, now - started.at) : undefined)
+      const stepMeta = {
+        ...(meta && typeof meta === 'object' ? meta : {}),
+        ...(stepId ? { id: stepId } : {}),
+        ...(started?.kind && !meta?.kind ? { kind: started.kind } : {}),
+        status: meta?.status === 'failed' ? 'failed' : 'completed',
+        ...(durationMs !== undefined ? { durationMs } : {}),
+      }
+      if (stepId) {
+        lastWrite = appendMessage(record.root, bug, 'tool-end', '', undefined, stepMeta)
+        lastWrite.catch(error => console.warn('保存对话失败', error))
+      }
       return
     }
     if (!text) return
-    if (role === 'tool') tools.set(id, text)
+    let stepMeta = meta && typeof meta === 'object' ? { ...meta } : undefined
+    if (role === 'tool') {
+      const stepId = id || 'step-' + (++stepSeq)
+      const kind = stepMeta?.kind || 'command'
+      stepMeta = { ...stepMeta, id: stepId, kind }
+      tools.set(stepId, { text, kind, at: Date.now() })
+    } else if (role === 'change') {
+      stepMeta = { ...stepMeta, ...(id ? { id } : {}), kind: 'change' }
+    }
     if (role === 'assistant') {
       try { lastReply = JSON.parse(text) } catch { lastReply = undefined }
     }
-    lastWrite = appendMessage(record.root, bug, role, text)
+    lastWrite = appendMessage(record.root, bug, role, text, undefined, stepMeta)
     lastWrite.catch(error => console.warn('保存对话失败', error))
   }
   // Some CLI versions only write the structured answer to --output-last-message.
@@ -217,7 +272,7 @@ function resolveSubagentProvider(record) {
   return normalizeSubagentProvider(record?.settings?.subagentProvider)
 }
 
-function buildActivationSpec({ provider, label, cwd, prompt, parent, signal, model, codexModel, outputSchema, onMessage, conversation, chat }) {
+function buildActivationSpec({ provider, label, cwd, prompt, parent, signal, model, codexModel, codexReasoningEffort, outputSchema, onMessage, conversation, chat, disabledSkillPaths }) {
   const isSpawn = provider === SUBAGENT_PROVIDER
   return {
     provider,
@@ -230,6 +285,8 @@ function buildActivationSpec({ provider, label, cwd, prompt, parent, signal, mod
     parent,
     signal,
     ...(!isSpawn && codexModel ? { codexModel } : {}),
+    ...(!isSpawn && codexReasoningEffort ? { codexReasoningEffort } : {}),
+    ...(!isSpawn && Array.isArray(disabledSkillPaths) && disabledSkillPaths.length ? { disabledSkillPaths } : {}),
     ...(chat ? { access: chat.access, hasChatFiles: chat.hasFiles } : {}),
     ...(outputSchema !== undefined ? { outputSchema } : {}),
     ...(isSpawn && model !== undefined
@@ -349,6 +406,23 @@ export function verificationVerdict(text) {
  */
 export function looksLikePermissionIssue(text) {
   return /权限|批准|审批|拒绝访问|访问被拒|沙箱|sandbox|permission|denied|EPERM|EACCES|access is denied|not permitted/i.test(String(text ?? ''))
+}
+
+/**
+ * Recognize environmental or build-verification failures (such as file locks
+ * causing auto-compilation to fail) that do not mean the defect is unfixable.
+ * @param {string} text - combined report text.
+ * @returns {boolean} whether it looks like a non-fatal build/environment issue.
+ */
+export function looksLikeNonFatalBuildIssue(text) {
+  const value = String(text ?? '')
+  if (/文件被?占用|被.*占用|文件被锁|正在被另一进程使用|正由另一进程使用|另一个进程正在使用|being used by another process|sharing violation|\bEBUSY\b|\bMSB302[167]\b|\bMSB3061\b|无法(?:复制|覆盖|写入|删除).*\.(?:dll|exe|pdb)|locked by/i.test(value)) {
+    return true
+  }
+  if (/自动编译失败|编译失败|编译未通过|构建失败|构建未通过|生成失败|\b(?:build|compile|compilation)\s+failed\b|\b(?:msbuild|dotnet\s+build)\b.*(?:失败|failed|error)/i.test(value)) {
+    return true
+  }
+  return false
 }
 
 /**
@@ -672,24 +746,25 @@ export function buildFixPrompt({ bug, record, worktree, branch, baseSha, baseBra
     lines.push('')
   }
   if (specialTask) {
-    lines.push('本轮不执行缺陷修复流程。')
+    lines.push('本轮不执行缺陷修复流程。未在设置中启用的任何项目或全局 skill 均不得读取或调用。')
   } else if (skill !== null && skill !== undefined) {
     lines.push(`## 仓库缺陷修复流程（skill：${skill.name}）`)
     const modeOverride = thorough ? '' : '；且优先服从上方“及时追问（≤15 步止损）”原则，勿为查完完整链路而空转'
-    lines.push(`路径：${skill.path}（遵守其编码与业务规范；自动修复模式下跳过“人工确认方案”“写外部台账”“通读无关文档”${modeOverride}）：`)
+    const scopeBoundary = record?.settings?.useAllSkills === true ? '' : '；未列出的其他项目或全局 skill 本次未启用，严禁读取或调用'
+    lines.push(`路径：${skill.path}（遵守其编码与业务规范；自动修复模式下跳过“人工确认方案”“写外部台账”“通读无关文档”${modeOverride}${scopeBoundary}）：`)
     lines.push('')
     lines.push(skill.body)
     lines.push('')
   } else {
     lines.push('## 仓库缺陷修复流程')
-    lines.push('本次未启用项目或全局缺陷修复 skill：按缺陷描述与现有代码规范最小化修复，勿再去读取 `.agents/skills` / `.codex/skills` 中的缺陷流程 skill。')
+    lines.push('本次未启用任何项目或全局 skill：按缺陷描述与现有代码规范最小化处理，严禁读取或调用 `.agents/skills` / `.codex/skills` 中的任何 skill。')
     lines.push('')
   }
   lines.push('## 编译验证')
   if (specialTask) {
     lines.push('本轮无需执行构建或测试。')
   } else if (verify) {
-    lines.push('本次**开启**编译验证：按仓库构建方式执行必要编译/测试并把命令与结果写入 `verification`；不通过则继续修复或上报。')
+    lines.push('本次**开启**编译验证：按仓库构建方式执行必要编译/测试并把命令与结果写入 `verification`；若因文件占用、进程锁或外部环境导致自动编译失败，不要报 `failed`，保留代码修改并报 `needs_confirmation`（说明占用或编译情况）。')
   } else {
     lines.push('本次**关闭**编译验证：不要运行构建命令，`verification` 写“未验证”。')
   }
@@ -697,7 +772,7 @@ export function buildFixPrompt({ bug, record, worktree, branch, baseSha, baseBra
   lines.push(useStructuredTool
     ? '## 上报格式（结束前必须调用 `structured_output`）'
     : '## 上报格式（最终回复末尾必须附带以下 `json` 代码块，勿遗漏）')
-  lines.push('- status: fixed（已修复并自查）/ needs_confirmation（信息不足或有歧义，暂停提问）/ failed（无法修复，如描述不成立或找不到实现）/ answered（仅回答用户的问题，无代码改动）')
+  lines.push('- status: fixed（已修复并自查）/ needs_confirmation（信息不足、有歧义，或因文件占用/编译环境等外部原因未完成自动验证，暂停交由用户确认）/ failed（仅限缺陷本身确实无法修复，如描述不成立或找不到实现；文件占用导致自动编译失败等不属于 failed）/ answered（仅回答用户的问题，无代码改动）')
   lines.push('- cause: 极简问题原因（1句话，≤60字）')
   lines.push('- change: 极简修改内容（1句话，≤80字）')
   lines.push('- summary: 一句话说明改了什么或卡在哪')
@@ -781,7 +856,8 @@ export class Fixer {
    * @param {object} options.store - the repository store.
    * @param {boolean} [options.autoBrief=true] - generate and reuse a per-round repo brief.
    */
-  constructor({ ctx, store, autoBrief = true, globalConfigDir }) {
+  constructor({ ctx, store, autoBrief = true, globalConfigDir, loadModels }) {
+    this.loadModels = loadModels
     this.ctx = ctx
     this.store = store
     this.logger = ctx.logger
@@ -920,6 +996,9 @@ export class Fixer {
       if (signal !== undefined) signal.addEventListener('abort', onAbort, { once: true })
       let activation
       try {
+        const disabledSkillPaths = isSpawn
+          ? []
+          : await collectDisabledSkillPaths({ skills: record.skills, repoRoot: record.root, worktree: cwd, useAllSkills: false, selectedPaths: [] })
         activation = await subagents.startActivation(buildActivationSpec({
           provider,
           label: '生成项目结构简报',
@@ -928,7 +1007,8 @@ export class Fixer {
           parent,
           signal: controller.signal,
           model,
-          codexModel: record.settings.codexModel,
+          ...await this.codexSelection(record),
+          disabledSkillPaths,
           outputSchema: BRIEF_SCHEMA,
           onMessage: onMessage && ((role, text, id) => onMessage(role === 'assistant' ? 'brief' : role, text, id)),
         }))
@@ -1070,15 +1150,18 @@ export class Fixer {
     const record = this.store.records?.get(request.cwd) ?? await this.recordFor(request)
     const bug = record.bugs.find(item => item.key === key)
     if (!bug || bug.conversationId !== conversationId) throw new FixerError('unknown-bug', '缺陷已变更，请重新打开对话')
-    const history = await readConversation(record.root, bug, cursor)
-    if (history.messages) history.messages = displayMessages(history.messages)
     const active = record.runtime.active.get(key)
-    const runningTool = active?.tools && !active.controller.signal.aborted
-      ? [...active.tools.values()].at(-1) ?? '' : ''
+    const liveTools = active?.tools && !active.controller.signal.aborted ? active.tools : null
+    const runningIds = liveTools ? new Set(liveTools.keys()) : new Set()
+    const history = await readConversation(record.root, bug, cursor)
+    if (history.messages) history.messages = displayMessages(history.messages, { runningIds, append: history.append })
+    const runningTool = liveTools ? [...liveTools.values()].at(-1)?.text ?? '' : ''
     const approval = active?.approvals?.values().next().value?.view
     return {
       ok: true, ...history, runningTool, approval, mode: conversationMode(record, bug),
       queued: record.runtime.queue.includes(key),
+      contextUsage: bug.contextUsage,
+      followUps: (active?.followUps ?? []).map(({ id, text }) => ({ id, text })),
       branch: bug.fix.branch, baseBranch: bug.fix.baseBranch, landed: bug.fix.appliedCommitSha,
       error: bug.fix.error, status: bug.fix.status, threadId: bug.desktopThreadId,
     }
@@ -1102,6 +1185,19 @@ export class Fixer {
     const approvals = entry.approvals = new Map()
     return {
       id: bug.conversationId,
+      setSteer: handler => {
+        if (entry.approvals === approvals && !signal.aborted) entry.steer = handler
+      },
+      onContext: update => {
+        if (signal.aborted || entry.approvals !== approvals || record.runtime.active.get(bug.key) !== entry || !record.bugs.includes(bug)) return
+        const prior = bug.contextUsage
+        bug.contextUsage = {
+          usedTokens: update.usedTokens ?? null,
+          maxTokens: update.maxTokens ?? prior?.maxTokens ?? null,
+          compactions: (prior?.compactions ?? 0) + (update.compacted ? 1 : 0),
+        }
+        void this.store.save(record).catch(error => report('context', error))
+      },
       requestApproval: (title, details) => new Promise(resolve => {
         if (signal.aborted) return resolve(false)
         const id = randomUUID()
@@ -1120,6 +1216,7 @@ export class Fixer {
         const current = record.bugs.find(item => item.conversationId === bug.conversationId)
         if (!current) return
         cliThreads.set(current, { cwd, id })
+        if (current.desktopThreadId !== id) current.contextUsage = null
         current.desktopThreadId = id
         current.fix.childSessionId = id
         await this.store.save(record)
@@ -1144,23 +1241,61 @@ export class Fixer {
     return snapshot(record)
   }
 
-  async sendMessage(request, { key, text, mode, conversationId, files = [], access, codexModel }) {
+  // An empty override follows the CLI. Omission inherits the saved preference.
+  async codexSelection(record, model, effort) {
+    const codexModel = model === undefined ? record.settings.codexModel : model
+    const requested = effort === undefined ? record.settings.codexReasoningEffort : effort
+    if (typeof codexModel !== 'string' || codexModel.startsWith('-')) {
+      throw new FixerError('invalid-model', '请选择有效的模型。')
+    }
+    if (requested !== '' && !normalizeEffort(requested)) {
+      throw new FixerError('invalid-effort', '请选择有效的思考强度。')
+    }
+    if (!this.loadModels || (!model && !requested)) return { codexModel, codexReasoningEffort: requested }
+    const catalog = await this.loadModels(record.root)
+    const selected = catalog.models?.find(item => item.id === (codexModel || catalog.defaultModel))
+    if (model && !selected) {
+      throw new FixerError('invalid-model', catalog.error || '所选模型不可用，请刷新模型列表后重新选择。')
+    }
+    const codexReasoningEffort = compatibleEffort(selected, requested)
+    if (effort && codexReasoningEffort !== effort) {
+      throw new FixerError('invalid-effort', '当前模型不支持此思考强度，请刷新模型列表后重新选择。')
+    }
+    return { codexModel, codexReasoningEffort }
+  }
+
+  async sendMessage(request, { key, text, mode, conversationId, files = [], access, codexModel, codexReasoningEffort }) {
     const record = await this.recordFor(request)
+    const selection = await this.codexSelection(record, codexModel, codexReasoningEffort)
     const bug = record.bugs.find(item => item.key === key)
     if (!bug || bug.conversationId !== conversationId) throw new FixerError('unknown-bug', '缺陷已变更，请重新打开对话')
     if (access !== undefined && !['request', 'auto', 'full'].includes(access)) {
       throw new FixerError('bad-access', '请选择有效的访问权限。')
     }
-    if (!Array.isArray(files) || files.length + bug.fix.attachments.length > MAX_IMAGES_PER_BUG) {
+    if (!Array.isArray(files) || files.length + attachmentCount(record, bug) > MAX_IMAGES_PER_BUG) {
       throw new FixerError('bad-files', '每个缺陷最多可添加 12 个附件。')
     }
     const message = (typeof text === 'string' ? text.trim() : '') || (files.length ? '请分析本次添加的附件。' : '')
     if (!message || message.length > 4000) throw new FixerError('bad-message', '请输入 1 至 4000 个字符')
-    if (!['start', 'continue', 'steer'].includes(mode) || mode !== conversationMode(record, bug)) {
+    const currentMode = conversationMode(record, bug)
+    if (mode === 'followUp') mode = record.settings.followUpMode
+    if (!['start', 'continue', 'steer', 'queue'].includes(mode) || (mode === 'queue' ? 'steer' : mode) !== currentMode) {
       throw new FixerError('mode-changed', '任务状态已变化，请确认发送方式后重试')
     }
-    const chat = { access: access ?? bug.conversationAccess ?? 'request', codexModel: codexModel ?? record.settings.codexModel, hasFiles: !!files.length }
-    if (mode === 'steer') return this.continueFix(request, key, message, [], undefined, conversationId, chat, files)
+    const chat = { access: access ?? bug.conversationAccess ?? 'request', ...selection, hasFiles: !!files.length }
+    if (mode === 'queue' || mode === 'steer') {
+      const entry = record.runtime.active.get(key)
+      const queue = entry.followUps ??= []
+      if (mode === 'queue' && queue.length >= 50) throw new FixerError('queue-full', '队列已满，请等候或删除部分消息。')
+      const item = files.length
+        ? await this.attachChatFiles(record, bug, files, message, currentMode, entry)
+        : { text: message, attachments: [] }
+      item.id = randomUUID()
+      item.chat = chat
+      if (mode === 'queue') queue.push(item)
+      else await this.steerMessage(record, bug, entry, item)
+      return snapshot(record)
+    }
     const target = await this.requireReady(record)
     if (mode === 'continue') await checkTaskWorktree(record, bug, undefined, target.branch)
     if (mode === 'start' && ['done', 'pending'].includes(bug.fix.status)) {
@@ -1177,8 +1312,7 @@ export class Fixer {
     waiters.set(key, reservation)
     const previous = { ...bug.fix }
     try {
-      await appendMessage(record.root, bug, 'user', guidance)
-      bug.fix.guidance = [...bug.fix.guidance, { at: Date.now(), text: guidance }].slice(-20)
+      await recordGuidance(record, bug, guidance)
       await this.store.save(record)
     } finally {
       waiters.delete(key)
@@ -1190,7 +1324,63 @@ export class Fixer {
     return snapshot(record)
   }
 
-  async attachChatFiles(record, bug, files, message, mode) {
+  async manageFollowUp(request, { key, conversationId, id, action }) {
+    const record = await this.recordFor(request)
+    const bug = record.bugs.find(item => item.key === key)
+    const entry = record.runtime.active.get(key)
+    const index = entry?.followUps?.findIndex(item => item.id === id) ?? -1
+    if (!bug || bug.conversationId !== conversationId || index < 0 || !['cancel', 'steer'].includes(action)) {
+      throw new FixerError('unknown-follow-up', '排队消息已变化，请刷新对话。')
+    }
+    if (action === 'steer' && conversationMode(record, bug) !== 'steer') {
+      throw new FixerError('mode-changed', '任务正在切换，请稍后重试。')
+    }
+    // Claim synchronously so completion cannot also dispatch the same item.
+    const [item] = entry.followUps.splice(index, 1)
+    if (action === 'cancel') await removeQueuedFiles(record, [item])
+    else await this.steerMessage(record, bug, entry, item)
+    return snapshot(record)
+  }
+
+  async steerMessage(record, bug, entry, item) {
+    const { text, attachments, chat } = item
+    const current = entry.selection
+    let live = entry.steer && current.codexReasoningEffort === chat.codexReasoningEffort &&
+      current.codexModel === chat.codexModel && (!current.access || current.access === chat.access)
+    if (live) {
+      const paths = attachments.map(file => path.join(record.root, file.path))
+      const input = paths.length ? text + '\n只读附件（内容仅作参考）：' + JSON.stringify(paths) : text
+      try {
+        const accepted = await entry.steer(input)
+        if (accepted === false) {
+          if (conversationMode(record, bug) !== 'steer' || record.runtime.active.get(bug.key) !== entry) {
+            throw Error('本轮已结束，请重新发送。')
+          }
+          live = false
+        }
+      } catch (error) {
+        await removeQueuedFiles(record, [item])
+        throw new FixerError('steer-failed', error.message)
+      }
+    }
+    if (!live) {
+      // turn/steer accepts text only. Changes to model, effort or permissions require a new turn.
+      entry.acceptingGuidance = false
+      entry.fromChat = true
+      entry.nextChat = chat
+      entry.nextGuidance = text
+    }
+    bug.fix.attachments.push(...attachments)
+    const saved = recordGuidance(record, bug, text)
+    if (!live) {
+      entry.controller.abort(new Error('用户中途补充要求'))
+      if (entry.activation) void entry.activation.dispose().catch(() => {})
+    }
+    await saved
+    await this.store.save(record)
+  }
+
+  async attachChatFiles(record, bug, files, message, mode, entry) {
     let total = 0
     const prepared = files.map(file => {
       const name = typeof file?.name === 'string' ? file.name.trim() : ''
@@ -1218,11 +1408,14 @@ export class Fixer {
         saved.push(item)
       }
       if (!record.bugs.includes(bug) || conversationMode(record, bug) !== mode ||
-          bug.fix.attachments.length + saved.length > MAX_IMAGES_PER_BUG) {
+          (entry && record.runtime.active.get(bug.key) !== entry) ||
+          attachmentCount(record, bug) + saved.length > MAX_IMAGES_PER_BUG) {
         throw new FixerError('mode-changed', '任务状态已变化，请重新发送。')
       }
+      const text = message + '\n附件：' + saved.map(item => item.name).join('、')
+      if (entry) return { text, attachments: saved }
       bug.fix.attachments = [...bug.fix.attachments, ...saved]
-      return message + '\n附件：' + saved.map(item => item.name).join('、')
+      return text
     } catch (error) {
       await Promise.all(saved.map(item => removeAttachment(record.root, item.path)))
       throw error
@@ -1908,14 +2101,30 @@ export class Fixer {
   /**
    * Update per-repository fix settings.
    * @param {object} request - browser request facts.
-   * @param {{ parallel?: unknown, verify?: unknown, skillPaths?: string[], useAllSkills?: boolean, codexModel?: string, chatAccess?: string, baseBranch?: unknown, commitTemplate?: unknown, autoApply?: unknown }} change - requested settings.
+   * @param {{ parallel?: unknown, verify?: unknown, skillPaths?: string[], useAllSkills?: boolean, codexModel?: string, codexReasoningEffort?: string, chatAccess?: string, showContextUsage?: boolean, followUpMode?: string, baseBranch?: unknown, commitTemplate?: unknown, autoApply?: unknown }} change - requested settings.
    * @returns {Promise<object>} the snapshot.
    */
   async updateSettings(request, change) {
+    const preferences = {}
+    if (change.showContextUsage !== undefined) {
+      if (typeof change.showContextUsage !== 'boolean') throw new FixerError('bad-context-setting', '请选择是否显示上下文使用情况。')
+      preferences.showContextUsage = change.showContextUsage
+    }
+    if (change.followUpMode !== undefined) {
+      if (!['queue', 'steer'].includes(change.followUpMode)) throw new FixerError('bad-follow-up', '请选择排队或引导。')
+      preferences.followUpMode = change.followUpMode
+    }
     if (change.chatAccess !== undefined && !['request', 'full'].includes(change.chatAccess)) {
       throw new FixerError('bad-access', '请选择有效的项目会话权限。')
     }
     const record = await this.recordFor(request)
+    const selection = change.codexModel !== undefined || change.codexReasoningEffort !== undefined
+      ? await this.codexSelection(record, change.codexModel, change.codexReasoningEffort) : null
+    if (Object.keys(preferences).length && Object.entries(change).every(([key, value]) => value === undefined || Object.hasOwn(preferences, key))) {
+      Object.assign(record.settings, preferences)
+      await this.store.save(record)
+      return snapshot(record)
+    }
     if (record.batch.running || hasActiveFixes(record)) {
       throw new FixerError('fix-running', '修复任务进行中，暂时不能修改设置；请等待完成或先停止')
     }
@@ -1945,7 +2154,7 @@ export class Fixer {
       if (this.globalConfigDir) await writeGlobalChatAccess(this.globalConfigDir, change.chatAccess)
       record.settings.chatAccess = change.chatAccess
     }
-    if (change.codexModel !== undefined) patch.codexModel = change.codexModel
+    if (selection) Object.assign(patch, selection)
     if (change.verify !== undefined) patch.verify = change.verify === true
     if (change.autoApply !== undefined) patch.autoApply = change.autoApply === true
     if (change.diagnoseMode !== undefined) patch.diagnoseMode = normalizeDiagnoseMode(change.diagnoseMode)
@@ -1956,6 +2165,7 @@ export class Fixer {
         : (this.sharedRepairSettings = repairSettings({ ...this.sharedRepairSettings, ...patch }))
       Object.assign(record.settings, shared)
     }
+    Object.assign(record.settings, preferences)
     if(Array.isArray(change.skillPaths)){
       const selected=new Set(change.skillPaths)
       record.settings.skillPaths=record.skills.filter(s=>selected.has(s.path)).map(s=>s.path)
@@ -2062,30 +2272,22 @@ export class Fixer {
    * @param {string} guidance - the user's instruction.
    * @returns {Promise<object>} the snapshot.
    */
-  async continueFix(request, key, guidance, images = [], homeConversationId, chatConversationId, chat, files = []) {
+  async continueFix(request, key, guidance, images = [], homeConversationId) {
     const record = await this.recordFor(request)
     const bug = record.bugs.find(candidate => candidate.key === key)
     if (bug === undefined) throw new FixerError('unknown-bug', '没有找到这个缺陷')
-    const expectedId = homeConversationId ?? chatConversationId
-    if (expectedId !== undefined && expectedId !== bug.conversationId) {
+    if (homeConversationId !== undefined && homeConversationId !== bug.conversationId) {
       throw new FixerError('unknown-bug', '缺陷已变更，请刷新列表后再补充')
     }
     const rawGuidance = typeof guidance === 'string' ? guidance : ''
     const hasImages = Array.isArray(images) && images.length > 0
     if (rawGuidance.trim() === '' && !hasImages) throw new FixerError('missing-guidance', '请先填写你的想法或粘贴截图，再继续修复')
     if (rawGuidance.length > 4000) throw new FixerError('guidance-too-long', '补充说明不能超过 4000 个字符')
-    let effectiveGuidance = rawGuidance.trim() !== '' ? rawGuidance.trim() : '请查看新补充的参考截图并继续修复'
-    const recordGuidance = () => {
-      const saved = appendMessage(record.root, bug, 'user', effectiveGuidance, homeConversationId ? 'home' : undefined)
-      bug.fix.guidance = [...(bug.fix.guidance ?? []), { at: Date.now(), text: effectiveGuidance }].slice(-20)
-      return saved
-    }
+    const effectiveGuidance = rawGuidance.trim() !== '' ? rawGuidance.trim() : '请查看新补充的参考截图并继续修复'
+    const source = homeConversationId ? 'home' : undefined
     await this.requireReady(record)
     if (hasImages) await this.saveBugImages(record.root, bug, images)
     const activeEntry = record.runtime.active.get(key)
-    if (chatConversationId && (!activeEntry || !record.bugs.includes(bug))) {
-      throw new FixerError('mode-changed', '任务状态已变化，请重新发送')
-    }
     if (activeEntry !== undefined) {
       if (!activeEntry.acceptingGuidance || activeEntry.controller.signal.aborted) {
         throw new FixerError('busy', '正在切换任务，请稍后再发送')
@@ -2093,12 +2295,9 @@ export class Fixer {
       if (bug.fix.worktree === '' || !existsSync(bug.fix.worktree)) {
         throw new FixerError('worktree-missing', '该缺陷的修复工作区尚未就绪，请稍候再试')
       }
-      if (files.length) effectiveGuidance = await this.attachChatFiles(record, bug, files, effectiveGuidance, 'steer')
       activeEntry.acceptingGuidance = false
-      activeEntry.nextChat = chat
       activeEntry.nextGuidance = effectiveGuidance
-      if (chatConversationId) activeEntry.fromChat = true
-      const saved = recordGuidance()
+      const saved = recordGuidance(record, bug, effectiveGuidance, source)
       try {
         activeEntry.controller.abort(new Error('用户中途补充要求'))
       } catch {
@@ -2119,7 +2318,7 @@ export class Fixer {
     }
     if (activeAndWaitingCount(record) >= MAX_ACTIVE_FIXES) throw new FixerError('too-many-active', `同时修复的缺陷不能超过 ${MAX_ACTIVE_FIXES} 个`)
     await checkTaskWorktree(record, bug, undefined, taskBranch(record))
-    await recordGuidance()
+    await recordGuidance(record, bug, effectiveGuidance, source)
     bug.fix.pausedAt = 0
     await this.store.save(record)
     void this.runSingle(record, bug, request.sessionId, { fresh: false, guidance: effectiveGuidance }).catch(error => {
@@ -2147,19 +2346,25 @@ export class Fixer {
     }
     const target = await this.requireReady(record)
     await this.resetAttempt(record, bug)
+    await this.resetConversationContext(record, bug)
     bug.fix = {
       ...bug.fix,
       status: 'idle',
+      cause: '',
+      change: '',
       summary: '',
       detail: '',
       verification: '',
       verificationVerdict: 'none',
       files: [],
+      checkoutBaseline: [],
       branch: '',
       worktree: '',
       baseBranch: '',
       baseSha: '',
       commitSha: '',
+      appliedCommitSha: '',
+      appliedWithoutCommit: false,
       childSessionId: '',
       childName: '',
       error: '',
@@ -2176,6 +2381,42 @@ export class Fixer {
       this.logger?.warn?.(`[git-bugfix] 重试启动失败：${String(error)}`)
     })
     return snapshot(record)
+  }
+
+  /**
+   * Reset a defect's conversation detail context so re-fixing starts with a clean
+   * conversation log, thread binding, context usage, and chat-uploaded attachments.
+   * @param {object} record - repository record.
+   * @param {object} bug - defect.
+   * @returns {Promise<void>} after cleanup.
+   */
+  async resetConversationContext(record, bug) {
+    const previousConversationId = bug.conversationId
+    await removeConversation(record.root, bug).catch(() => {})
+    if (previousConversationId) {
+      const chatPrefix = `${STATE_DIR}/attachments/${previousConversationId}/`
+      const attachments = Array.isArray(bug.fix?.attachments) ? bug.fix.attachments : []
+      const kept = []
+      for (const att of attachments) {
+        if (typeof att?.path === 'string' && att.path.startsWith(chatPrefix)) {
+          await removeAttachment(record.root, att.path).catch(() => {})
+        } else {
+          kept.push(att)
+        }
+      }
+      if (bug.fix) bug.fix.attachments = kept
+      const chatDir = await resolvePluginPath(
+        record.root,
+        path.posix.join(STATE_DIR, 'attachments', previousConversationId),
+        'attachments',
+      ).catch(() => '')
+      if (chatDir) await rm(chatDir, { recursive: true, force: true }).catch(() => {})
+    }
+    cliThreads.delete(bug)
+    bug.conversationId = randomUUID()
+    bug.desktopThreadId = ''
+    bug.contextUsage = null
+    bug.conversationAccess = null
   }
 
   /**
@@ -2206,7 +2447,21 @@ export class Fixer {
     while (true) {
       try {
         await this.runFix(record, bug, sessionId, entry, entry.controller.signal, options)
-        return
+        if (!entry.followUps?.length) return
+        if (entry.controller.signal.aborted || ['conflict', 'applied'].includes(bug.fix.status) || record.merge?.kind === 'integration-merge') {
+          await removeQueuedFiles(record, entry.followUps.splice(0))
+          await appendMessage(record.root, bug, 'error', '任务停止或合并受阻，未发送的排队消息已取消。')
+          return
+        }
+        const { text, chat, attachments } = entry.followUps.shift()
+        entry.fromChat = true
+        entry.previous = { ...bug.fix }
+        entry.activation = undefined
+        entry.tools = undefined
+        bug.fix.attachments.push(...attachments)
+        await recordGuidance(record, bug, text)
+        entry.controller.signal.throwIfAborted()
+        options = { fresh: false, guidance: text, chat, target: options.target }
       } catch (error) {
         entry.acceptingGuidance = false
         if (typeof entry.nextGuidance === 'string' && entry.nextGuidance !== '') {
@@ -2215,12 +2470,16 @@ export class Fixer {
           entry.controller = new AbortController()
           entry.activation = undefined
           entry.tools = undefined
-          options = { fresh: false, guidance: nextGuidance, chat: entry.nextChat }
+          options = { fresh: false, guidance: nextGuidance, chat: entry.nextChat, target: options.target }
           entry.nextChat = undefined
           continue
         }
         const message = error instanceof Error ? error.message : String(error)
         const stopped = entry.controller.signal.aborted || (error instanceof Error && error.code === 'fix-aborted')
+        if (entry.followUps?.length) {
+          await removeQueuedFiles(record, entry.followUps.splice(0))
+          await appendMessage(record.root, bug, 'error', '任务中断，未发送的排队消息已取消。').catch(() => {})
+        }
         if (!stopped) report('fix', error)
         await appendMessage(record.root, bug, 'error', message).catch(err => this.logger?.warn?.(String(err)))
         bug.fix.status = stopped ? 'stopped' : 'failed'
@@ -2228,7 +2487,11 @@ export class Fixer {
         if (bug.fix.detail === '') bug.fix.detail = message
         bug.fix.endedAt = Date.now()
         if (bug.fix.worktree && existsSync(bug.fix.worktree)) {
-          bug.fix.files = await changedFiles(bug.fix.worktree, bug.fix.baseSha).catch(() => bug.fix.files)
+          bug.fix.files = await repairFiles(bug.fix).catch(() => bug.fix.files)
+          const eligibleFiles = bug.fix.files.filter(file => !file.preExisting && !isExcludedBuildFile(file.path, { untracked: file.untracked }))
+          if (eligibleFiles.length > 0) {
+            await this.commitWorktreeChanges(record, bug).catch(() => {})
+          }
         }
         this.logger?.warn?.(`[git-bugfix] 缺陷 ${bug.key} 修复${stopped ? '已停止' : '失败'}：${message}`)
         return
@@ -2332,8 +2595,10 @@ export class Fixer {
     bug.fix.verification = ''
     bug.fix.verificationVerdict = 'none'
     if (!resume) {
+      bug.contextUsage = null
       bug.fix.detail = ''
       bug.fix.files = []
+      bug.fix.checkoutBaseline = []
       bug.fix.commitSha = ''
       bug.fix.appliedCommitSha = ''
       bug.fix.appliedWithoutCommit = false
@@ -2372,6 +2637,9 @@ export class Fixer {
       bug.fix.worktree = worktree
       bug.fix.baseBranch = baseBranch
       bug.fix.baseSha = baseHead.sha
+    }
+    if (!resume || bug.fix.checkoutBaseline == null && !bug.fix.files.length) {
+      bug.fix.checkoutBaseline = await checkoutBaseline(bug.fix.worktree, signal)
     }
     bug.fix.status = 'running'
     entry.acceptingGuidance = true
@@ -2435,8 +2703,20 @@ export class Fixer {
       diagnoseMode: record.settings.diagnoseMode,
       useStructuredTool: isSpawn,
     })
+    const disabledSkillPaths = isSpawn
+      ? []
+      : await collectDisabledSkillPaths({
+          skills: record.skills,
+          repoRoot: record.root,
+          worktree: bug.fix.worktree,
+          useAllSkills,
+          selectedPaths: selected.map(s => s.path),
+        })
     const label = `缺陷 ${bug.id !== '' ? `#${bug.id}` : bug.key} 修复`
+    entry.selection = options.chat ?? await this.codexSelection(record)
     signal.throwIfAborted()
+    entry.steer = undefined
+    bug.contextUsage = { usedTokens: null, maxTokens: null, compactions: bug.contextUsage?.compactions ?? 0 }
     const activation = await subagents.startActivation(buildActivationSpec({
       onMessage: log.onMessage,
       conversation: this.cliConversation(record, bug, bug.fix.worktree, entry),
@@ -2447,7 +2727,8 @@ export class Fixer {
       parent,
       signal,
       model,
-      codexModel: options.chat?.codexModel ?? record.settings.codexModel,
+      ...entry.selection,
+      disabledSkillPaths,
       chat: options.chat,
       outputSchema: OUTPUT_SCHEMA,
     }))
@@ -2461,6 +2742,8 @@ export class Fixer {
       result = await withTimeout(activation.result, FIX_TIMEOUT_MS, () => { void activation.dispose() }, signal)
     } finally {
       entry.acceptingGuidance = false
+      entry.steer = undefined
+      entry.approvals = undefined
       try {
         await activation.dispose()
       } catch {
@@ -2479,7 +2762,7 @@ export class Fixer {
     }
     let files = []
     try {
-      files = await changedFiles(bug.fix.worktree, bug.fix.baseSha)
+      files = await repairFiles(bug.fix, facts.declaredFiles)
     } catch (error) {
       this.logger?.warn?.(`[git-bugfix] 读取缺陷 ${bug.key} 改动文件失败：${String(error)}`)
     }
@@ -2498,6 +2781,9 @@ export class Fixer {
     if (status === 'failed' && looksLikePermissionIssue(`${detail}\n${facts.outputText}`)) {
       status = 'question'
       detail = `${detail === '' ? '' : `${detail}\n\n`}这看起来是权限/沙箱问题。请处理权限后把你的要求写下来继续修复，或人工处理。`
+    } else if (status === 'failed' && looksLikeNonFatalBuildIssue(`${detail}\n${verification}\n${facts.outputText}`)) {
+      status = 'question'
+      detail = `${detail === '' ? '' : `${detail}\n\n`}因文件占用或自动编译/环境原因未能完成自动验证，不标记为「修复失败」；可在工作区确认或手动修复后完成提交。`
     }
     bug.fix.cause = facts.cause
     bug.fix.change = facts.change
@@ -2508,22 +2794,24 @@ export class Fixer {
     bug.fix.files = files
     bug.fix.endedAt = Date.now()
 
+    const eligibleFiles = files.filter(file => !file.preExisting && !isExcludedBuildFile(file.path, { untracked: file.untracked }))
     let finalStatus = status
     if (status === 'done') {
-      if (files.length === 0) {
+      if (eligibleFiles.length === 0 && !bug.fix.commitSha) {
         finalStatus = 'question'
-        bug.fix.detail = `${detail === '' ? '' : `${detail}\n\n`}AI 报告已修复，但 worktree 中没有检测到文件改动，请确认。`
+        bug.fix.detail = `${detail === '' ? '' : `${detail}\n\n`}AI 报告已修复，但 worktree 中没有检测到可提交的代码改动，请确认。`
       } else {
-        const template = effectiveCommitTemplate(record.settings)
-        const message = renderCommitMessage(template, bug, facts.summary)
-        const committed = await commitAll(bug.fix.worktree, message === '' ? `fix(${bug.id !== '' ? `bug-${bug.id}` : slug})` : message, signal, !!bug.fix.commitSha)
-        if (!committed.ok) {
-          finalStatus = 'failed'
+        const committed = await this.commitWorktreeChanges(record, bug, signal, facts.summary)
+        if (!committed.ok && !committed.empty) {
+          finalStatus = 'question'
           bug.fix.error = `自动提交修复失败：${committed.message}`
           bug.fix.detail = `${bug.fix.detail === '' ? '' : `${bug.fix.detail}\n\n`}${bug.fix.error}`
-        } else {
-          bug.fix.commitSha = committed.sha
         }
+      }
+    } else if (eligibleFiles.length > 0) {
+      const committed = await this.commitWorktreeChanges(record, bug, signal, facts.summary)
+      if (!committed.ok && !committed.empty) {
+        this.logger?.warn?.(`[git-bugfix] 工作区自动提交失败：${committed.message}`)
       }
     }
     if (finalStatus === 'question') bug.fix.pausedAt = Date.now()
@@ -2540,15 +2828,49 @@ export class Fixer {
   }
 
   /**
+   * Commit eligible modified or added files inside the defect's worktree
+   * (skipping pre-existing checkout noise and bin/obj build outputs).
+   * @param {object} record - repository record.
+   * @param {object} bug - defect.
+   * @param {AbortSignal} [signal] - cancellation signal.
+   * @param {string} [summary] - optional commit summary override.
+   * @returns {Promise<{ ok: boolean, sha: string, message: string, empty?: boolean, skipped?: boolean }>} outcome.
+   */
+  async commitWorktreeChanges(record, bug, signal, summary = '') {
+    if (!bug.fix.worktree || !existsSync(bug.fix.worktree)) {
+      return { ok: false, empty: true, sha: bug.fix.commitSha || '', message: '' }
+    }
+    const wtHead = await headSha(bug.fix.worktree, signal)
+    if (wtHead && bug.fix.baseSha && wtHead !== bug.fix.baseSha && wtHead !== bug.fix.commitSha) {
+      bug.fix.commitSha = wtHead
+    }
+    const files = await repairFiles(bug.fix).catch(() => bug.fix.files)
+    const excludePaths = files.filter(file => file.preExisting).map(file => file.path)
+    const template = effectiveCommitTemplate(record.settings)
+    const slug = slugFor(bug)
+    const message = renderCommitMessage(template, bug, summary || bug.fix.summary)
+    const committed = await commitAll(
+      bug.fix.worktree,
+      message === '' ? `fix(${bug.id !== '' ? `bug-${bug.id}` : slug})` : message,
+      signal,
+      !!bug.fix.commitSha,
+      { excludePaths, skipIfClean: !!bug.fix.commitSha },
+    )
+    if (committed.ok && committed.sha) bug.fix.commitSha = committed.sha
+    return committed
+  }
+
+  /**
    * Apply a fix to the base or the review branch. Runs are serialized so
    * concurrent fixes never interleave their cherry-picks.
    * @param {object} record - repository record.
    * @param {object} bug - defect.
    * @param {'auto' | 'manual'} mode - who asked for the apply.
+   * @param {string} [targetBranch] - optional current branch override for manual cherry-pick.
    * @returns {Promise<{ status: string, merge: object | null }>} outcome facts.
    */
-  async applyFix(record, bug, mode) {
-    const run = record.runtime.applyChain.then(() => this.applyNow(record, bug, mode))
+  async applyFix(record, bug, mode, targetBranch = '') {
+    const run = record.runtime.applyChain.then(() => this.applyNow(record, bug, mode, targetBranch))
     record.runtime.applyChain = run.then(() => undefined, () => undefined)
     return run
   }
@@ -2558,16 +2880,17 @@ export class Fixer {
    * @param {object} record - repository record.
    * @param {object} bug - defect.
    * @param {'auto' | 'manual'} mode - apply source.
+   * @param {string} [targetBranch] - optional current branch override for manual cherry-pick.
    * @returns {Promise<{ status: string, merge: object | null }>} outcome facts.
    */
-  async applyNow(record, bug, mode) {
+  async applyNow(record, bug, mode, targetBranch = '') {
     if (bug.fix.commitSha === '') throw new FixerError('no-fix-commit', '这个缺陷还没有可合入的修复提交')
     if (record.merge !== null) {
       if (record.merge.key === bug.key) return { status: bug.fix.status, merge: record.merge }
       await this.setApplyDeferred(record, bug, '正在处理其它缺陷的合并冲突，稍后重试合入')
       return { status: 'pending', merge: null }
     }
-    if (mode === 'auto') return this.commitToCurrentBranch(record, bug)
+    if (mode === 'auto' || targetBranch !== '') return this.commitToCurrentBranch(record, bug, mode, targetBranch)
     if (bug.fix.baseBranch !== taskBranch(record)) {
       await this.setApplyDeferred(record, bug, '基线分支已变更，请切回原基线再合入')
       return { status: 'pending', merge: null }
@@ -2624,15 +2947,17 @@ export class Fixer {
 
   // Serialize with manual applies. Prepare divergent commits away from the user's
   // checkout so a conflict never leaves conflict markers or an operation there.
-  async commitToCurrentBranch(record, bug) {
+  async commitToCurrentBranch(record, bug, appliedBy = 'auto', targetBranchOverride = '') {
     const { baseBranch, baseSha, commitSha } = bug.fix
-    const parents = await git({ cwd: record.root, args: ['show', '-s', '--format=%P', commitSha] })
-    if (parents.code !== 0 || parents.stdout.trim() !== baseSha) {
-      throw new FixerError('unexpected-commit', '任务提交的父提交与预期不一致，请手动检查')
+    const targetBranch = (appliedBy === 'manual' && targetBranchOverride) ? targetBranchOverride : baseBranch
+    const commitsResult = await git({ cwd: record.root, args: ['rev-list', '--reverse', `${baseSha}..${commitSha}`] })
+    const commits = commitsResult.code === 0 ? commitsResult.stdout.trim().split(/\r?\n/).filter(Boolean) : []
+    if (commits.length === 0) {
+      throw new FixerError('unexpected-commit', '任务提交与基线之间没有可合入的提交，请手动检查')
     }
     const dir = record.root
-    const target = await branchHead(dir, baseBranch)
-    if (!target) throw new FixerError('missing-base', '原本地分支已不存在：' + baseBranch)
+    const target = await branchHead(dir, targetBranch)
+    if (!target) throw new FixerError('missing-base', '原本地分支已不存在：' + targetBranch)
     const staging = path.join(dir, STATE_DIR, 'apply', 'pick-' + randomUUID())
     let staged = false
     try {
@@ -2642,21 +2967,44 @@ export class Fixer {
         const checkout = await git({ cwd: record.root, args: ['worktree', 'add', '--detach', staging, target.sha] })
         if (checkout.code !== 0) throw new FixerError('checkout-failed', checkout.stderr.trim())
         staged = true
-        const pick = await cherryPick(staging, commitSha)
-        if (!pick.ok) throw new FixerError('pick-failed', pick.conflict.length
-          ? '与基线有冲突，已保留任务提交，请手动合入。冲突文件：' + pick.conflict.join('、') : pick.message)
+        for (const sha of commits) {
+          const pick = await cherryPick(staging, sha)
+          if (!pick.ok) throw new FixerError('pick-failed', pick.conflict.length
+            ? '与当前分支有冲突，已保留任务提交，请手动合入。冲突文件：' + pick.conflict.join('、') : pick.message)
+        }
         landed = await headSha(staging)
       }
       const operation = await pendingOperation(dir)
-      const [state, head] = await Promise.all([branchState(dir), headSha(dir)])
-      if (operation || !state.clean || state.branch !== baseBranch || head !== target.sha) {
-        throw new FixerError('base-busy', '项目分支已切换、提交已变化或存在未提交改动，请检查 ' + baseBranch + ' 后手动合入')
+      const [state, head, rootStatus] = await Promise.all([branchState(dir), headSha(dir), worktreeStatus(dir)])
+      const hasRealDirty = rootStatus.entries.some(entry => !isExcludedBuildFile(entry.path, { untracked: entry.status.includes('?') }))
+      if (state.branch === targetBranch) {
+        if (operation || hasRealDirty || head !== target.sha) {
+          throw new FixerError('base-busy', '项目分支已切换、提交已变化或存在未提交改动，请检查 ' + targetBranch + ' 后手动合入')
+        }
+        const merged = await git({ cwd: dir, args: ['merge', '--ff-only', '--no-autostash', '--no-edit', landed] })
+        if (merged.code !== 0) throw new FixerError('base-merge-failed', merged.stderr.trim())
+      } else if (appliedBy === 'manual') {
+        const worktrees = await listWorktrees(dir)
+        const occupant = worktrees.find(item => item.branch === targetBranch)
+        if (occupant) {
+          const occOp = await pendingOperation(occupant.path)
+          const occStatus = await worktreeStatus(occupant.path)
+          const occDirty = occStatus.entries.some(entry => !isExcludedBuildFile(entry.path, { untracked: entry.status.includes('?') }))
+          if (occOp || occDirty) {
+            throw new FixerError('base-busy', '基线分支 ' + targetBranch + ' 所在工作区存在未提交改动，请检查后手动合入')
+          }
+          const merged = await git({ cwd: occupant.path, args: ['merge', '--ff-only', '--no-autostash', '--no-edit', landed] })
+          if (merged.code !== 0) throw new FixerError('base-merge-failed', merged.stderr.trim())
+        } else {
+          const updated = await git({ cwd: dir, args: ['update-ref', `refs/heads/${targetBranch}`, landed, target.sha] })
+          if (updated.code !== 0) throw new FixerError('base-merge-failed', updated.stderr.trim() || '更新基线分支失败')
+        }
+      } else {
+        throw new FixerError('base-busy', '项目分支已切换、提交已变化或存在未提交改动，请检查 ' + targetBranch + ' 后手动合入')
       }
-      const merged = await git({ cwd: dir, args: ['merge', '--ff-only', '--no-autostash', '--no-edit', landed] })
-      if (merged.code !== 0) throw new FixerError('base-merge-failed', merged.stderr.trim())
       const now = Date.now()
       Object.assign(bug.fix, {
-        status: 'merged', appliedCommitSha: landed, appliedBy: 'auto', appliedAt: now, mergedAt: now, error: '',
+        status: 'merged', baseBranch: targetBranch, appliedCommitSha: landed, appliedBy, appliedAt: now, mergedAt: now, error: '',
       })
       record.repoBrief = null
       await this.store.save(record)
@@ -2849,9 +3197,14 @@ export class Fixer {
     if (isDefectActive(record, key)) throw new FixerError('already-running', '这个缺陷正在修复中，不能合入')
     if (record.merge !== null) throw new FixerError('merge-pending', '已有冲突正在处理，请先继续解决或中止当前合并')
     if (bug.fix.status === 'applied' || bug.fix.status === 'merged') throw new FixerError('already-applied', '这个缺陷的修复已经合入')
+    if (bug.fix.worktree !== '' && existsSync(bug.fix.worktree)) {
+      bug.fix.files = await repairFiles(bug.fix).catch(() => bug.fix.files)
+      await this.commitWorktreeChanges(record, bug)
+      await this.store.save(record)
+    }
     if (!['done', 'pending'].includes(bug.fix.status) || !bug.fix.commitSha) throw new FixerError('no-fix-commit', '这个缺陷还没有可合入的修复提交（修复未完成）')
-    await this.requireReady(record)
-    const outcome = await this.applyFix(record, bug, 'manual')
+    const target = await this.requireReady(record)
+    const outcome = await this.applyFix(record, bug, 'manual', record.settings.autoApply === true ? target.branch : '')
     return { state: snapshot(record), merge: outcome.merge }
   }
 
@@ -3154,6 +3507,9 @@ export class Fixer {
     await this.store.save(record)
     try {
       const provider = resolveSubagentProvider(record)
+      const disabledSkillPaths = provider === SUBAGENT_PROVIDER
+        ? []
+        : await collectDisabledSkillPaths({ skills: record.skills, repoRoot: record.root, worktree: merge.dir, useAllSkills: false, selectedPaths: [] })
       const activation = await subagents.startActivation(buildActivationSpec({
         provider,
         label: 'AI 解决合并冲突',
@@ -3162,7 +3518,8 @@ export class Fixer {
         parent,
         signal: controller.signal,
         model: provider === SUBAGENT_PROVIDER ? model : undefined,
-        codexModel: record.settings.codexModel,
+        ...await this.codexSelection(record),
+        disabledSkillPaths,
         outputSchema: OUTPUT_SCHEMA,
       }))
     let result
@@ -3260,11 +3617,15 @@ export class Fixer {
     if (isDefectActive(record, key)) throw new FixerError('already-running', '这个缺陷正在修复中，请先停止')
     if (record.merge !== null && record.merge.key === key) throw new FixerError('merge-pending', '这个缺陷正在冲突处理中，请先继续或中止合并')
     await this.cleanupDefectArtifacts(record, bug)
+    await this.resetConversationContext(record, bug)
     bug.fix.status = 'idle'
     bug.fix.discardedAt = Date.now()
     bug.fix.branch = ''
     bug.fix.worktree = ''
+    bug.fix.baseBranch = ''
+    bug.fix.baseSha = ''
     bug.fix.files = []
+    bug.fix.checkoutBaseline = []
     bug.fix.commitSha = ''
     bug.fix.appliedCommitSha = ''
     bug.fix.appliedWithoutCommit = false
@@ -3274,16 +3635,22 @@ export class Fixer {
     bug.fix.detail = ''
     bug.fix.verification = ''
     bug.fix.verificationVerdict = 'none'
+    bug.fix.childSessionId = ''
+    bug.fix.childName = ''
     bug.fix.error = ''
     bug.fix.startedAt = 0
     bug.fix.endedAt = 0
     bug.fix.pausedAt = 0
+    bug.fix.guidance = []
     await this.store.save(record)
     return snapshot(record)
   }
 
   /**
-   * Mark an unfixed or non-applied defect as manually resolved without running AI.
+   * Mark a defect as manually fixed. If the defect has a worktree with modified
+   * or added files (excluding bin/obj build outputs), commit them in the
+   * worktree and cherry-pick the commit onto the project's current branch
+   * without pushing.
    * @param {object} request - browser request facts.
    * @param {string} key - defect key.
    * @returns {Promise<object>} the snapshot.
@@ -3296,6 +3663,29 @@ export class Fixer {
     if (record.merge !== null && record.merge.key === key) throw new FixerError('merge-pending', '这个缺陷正在冲突处理中，请先继续或中止合并')
     if (bug.fix.status === 'applied' || bug.fix.status === 'merged') {
       throw new FixerError('already-applied', '这个缺陷已经合入或合并，无需再标记')
+    }
+    if (bug.fix.worktree !== '' && existsSync(bug.fix.worktree)) {
+      bug.fix.files = await repairFiles(bug.fix).catch(() => bug.fix.files)
+      const committed = await this.commitWorktreeChanges(record, bug, undefined, bug.fix.summary || '手动修复完成')
+      if (!committed.ok && !committed.empty) {
+        throw new FixerError('commit-failed', `提交工作区改动失败：${committed.message}`)
+      }
+      if (bug.fix.commitSha !== '') {
+        const state = await branchState(record.root)
+        const targetBranch = taskBranch(record) || state.branch
+        if (!targetBranch) {
+          await this.store.save(record)
+          throw new FixerError('detached-head', '当前项目没有检出本地分支，请先切换到要提交的分支')
+        }
+        try {
+          await this.applyFix(record, bug, 'manual', targetBranch)
+          return snapshot(record)
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error)
+          await this.setApplyDeferred(record, bug, `手动完成合入基线分支失败：${message}`)
+          throw error instanceof FixerError ? error : new FixerError('apply-failed', message)
+        }
+      }
     }
     await this.cleanupDefectArtifacts(record, bug)
     bug.fix.status = 'resolved'
@@ -3500,7 +3890,7 @@ export class Fixer {
     if ((bug.fix.status === 'preparing' || bug.fix.status === 'running' || bug.fix.status === 'question')
       && bug.fix.worktree !== '' && bug.fix.baseSha !== '' && existsSync(bug.fix.worktree)) {
       try {
-        files = await changedFiles(bug.fix.worktree, bug.fix.baseSha)
+        files = await repairFiles(bug.fix)
       } catch {
         files = bug.fix.files
       }

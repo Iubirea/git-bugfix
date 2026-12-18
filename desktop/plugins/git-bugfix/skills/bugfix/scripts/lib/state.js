@@ -9,6 +9,7 @@
 
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
+import { normalizeEffort } from './reasoning.js'
 import { removeConversation } from './conversation.js'
 import path from 'node:path'
 import { removeAttachment } from './paths.js'
@@ -29,7 +30,10 @@ const DEFAULT_SETTINGS = {
   verify: false,
   skillPaths: [], useAllSkills:false,
   codexModel: '',
+  codexReasoningEffort: '',
   chatAccess: 'request',
+  showContextUsage: true,
+  followUpMode: 'queue',
   baseBranch: '',
   commitTemplate: '',
   autoApply: true,
@@ -175,6 +179,7 @@ function initialFix(defect, access = null) {
     conversationId: randomUUID(),
     desktopThreadId: '',
     conversationAccess: access,
+    contextUsage: null,
     fix: {
       status: 'idle',
       cause: '',
@@ -233,6 +238,14 @@ function normalizeBug(stored, projectAccess) {
     (stored.conversationAccess === undefined && hasHistory ? projectAccess : null)
   if (['request', 'auto', 'full'].includes(access)) base.conversationAccess = access
   if (/^[a-f0-9-]{36}$/.test(stored.desktopThreadId)) base.desktopThreadId = stored.desktopThreadId
+  const usage = stored.contextUsage
+  if (usage && typeof usage === 'object') {
+    base.contextUsage = {
+      usedTokens: Number.isSafeInteger(usage.usedTokens) && usage.usedTokens >= 0 ? usage.usedTokens : null,
+      maxTokens: Number.isSafeInteger(usage.maxTokens) && usage.maxTokens > 0 ? usage.maxTokens : null,
+      compactions: Number.isSafeInteger(usage.compactions) && usage.compactions > 0 ? usage.compactions : 0,
+    }
+  }
   const status = FIX_STATUSES.has(fix.status) ? fix.status : 'idle'
   return {
     ...base,
@@ -247,6 +260,9 @@ function normalizeBug(stored, projectAccess) {
       verificationVerdict: fix.verificationVerdict === 'pass' || fix.verificationVerdict === 'fail'
         ? fix.verificationVerdict
         : 'none',
+      checkoutBaseline: Array.isArray(fix.checkoutBaseline)
+        ? fix.checkoutBaseline.filter(pair => Array.isArray(pair) && pair.length === 2 && pair.every(value => typeof value === 'string'))
+        : undefined,
       files: Array.isArray(fix.files)
         ? fix.files
           .filter(file => file !== null && typeof file === 'object' && typeof file.path === 'string')
@@ -257,6 +273,8 @@ function normalizeBug(stored, projectAccess) {
             deleted: Number(file.deleted) || 0,
             binary: file.binary === true,
             untracked: file.untracked === true,
+            ...(file.preExisting === true ? { preExisting: true } : {}),
+            ...(file.declared === true ? { declared: true } : {}),
           }))
         : [],
       branch: String(fix.branch ?? ''),
@@ -333,7 +351,10 @@ export function snapshot(record) {
       verify: record.settings.verify,
       skillPaths: record.settings.skillPaths, useAllSkills: record.settings.useAllSkills,
       codexModel: record.settings.codexModel,
+      codexReasoningEffort: record.settings.codexReasoningEffort,
       chatAccess: record.settings.chatAccess,
+      showContextUsage: record.settings.showContextUsage,
+      followUpMode: record.settings.followUpMode,
       baseBranch,
       commitTemplate: record.settings.commitTemplate,
       autoApply: record.settings.autoApply,
@@ -447,7 +468,11 @@ export class RepoStore {
       parallel: clampParallel(stored?.settings?.parallel ?? DEFAULT_SETTINGS.parallel),
       verify: stored?.settings?.verify === true,
       skillPaths: [], useAllSkills: stored?.settings?.useAllSkills === true,
+      showContextUsage: typeof stored?.settings?.showContextUsage === 'boolean'
+        ? stored.settings.showContextUsage : DEFAULT_SETTINGS.showContextUsage,
+      followUpMode: stored?.settings?.followUpMode === 'steer' ? 'steer' : DEFAULT_SETTINGS.followUpMode,
       chatAccess: stored?.settings?.chatAccess === 'full' ? 'full' : 'request',
+      codexReasoningEffort: normalizeEffort(stored?.settings?.codexReasoningEffort),
       codexModel: typeof stored?.settings?.codexModel === 'string' ? stored.settings.codexModel : DEFAULT_SETTINGS.codexModel,
       baseBranch: typeof stored?.settings?.baseBranch === 'string' ? stored.settings.baseBranch : DEFAULT_SETTINGS.baseBranch,
       commitTemplate: typeof stored?.settings?.commitTemplate === 'string' ? stored.settings.commitTemplate : '',
@@ -611,7 +636,7 @@ export class RepoStore {
         incoming.push(initialFix(normalized))
         added += 1
       } else {
-        incoming.push({ ...initialFix(normalized, old.conversationAccess), fix: old.fix, conversationId: old.conversationId, desktopThreadId: old.desktopThreadId })
+        incoming.push({ ...initialFix(normalized, old.conversationAccess), fix: old.fix, conversationId: old.conversationId, desktopThreadId: old.desktopThreadId, contextUsage: old.contextUsage })
         updated += 1
       }
     }

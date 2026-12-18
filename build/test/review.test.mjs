@@ -6,7 +6,7 @@ import { makeTempRepo, runCommand, stubContext } from './helpers.mjs'
 import { serve } from '../../desktop/plugins/git-bugfix/skills/bugfix/scripts/server.js'
 import { RepoStore } from '../../desktop/plugins/git-bugfix/skills/bugfix/scripts/lib/state.js'
 
-test('对话完成后可复核多个文件，切换布局或双击定位时保留对话草稿', { skip: process.platform !== 'win32' }, async () => {
+for (const status of ['fixed', 'failed']) test(status + ' 对话可复核多个文件，主页不展示改动项', { skip: process.platform !== 'win32' }, async () => {
   const { chromium } = await import('playwright-core')
   const repo = await makeTempRepo()
   let finishRepair
@@ -20,20 +20,26 @@ test('对话完成后可复核多个文件，切换布局或双击定位时保�
     const store = new RepoStore(stubContext())
     const { record } = await store.ensure(repo.root)
     record.settings.baseBranch = 'main'
+    record.settings.autoApply = false
     store.appendTextDefect(record, { title: '空购物车结算报错' })
     await store.save(record)
     session = await serve(repo.root, spec => ({
       dispose: async () => {},
       result: (async () => {
         if (spec.outputSchema.properties.brief) return { structured: { brief: '购物车' } }
+        await spec.conversation.onThread('01a283be-4466-70b1-8874-018c1658b8be')
         await repairReady
+        if (status === 'failed') {
+          await mkdir(path.join(spec.cwd, 'obj/Debug'), { recursive: true })
+          await writeFile(path.join(spec.cwd, 'obj/Debug/Generated.g.cs'), 'generated')
+        }
         await writeFile(path.join(spec.cwd, 'src/cart.js'), 'export function total(items) {\n  return items.reduce((sum, item) => {\n    return sum + item.price\n  }, 0)\n}\n')
         await mkdir(path.join(spec.cwd, 'test'))
         await writeFile(path.join(spec.cwd, 'test/cart.test.js'), "import { total } from '../src/cart.js'\nimport assert from 'node:assert/strict'\n\nassert.equal(total([]), 0)\n")
         await writeFile(path.join(spec.cwd, 'test/示例.bin'), Buffer.from([0, 10, 1]))
-        return { structured: { status: 'fixed', summary: '修复空购物车结算', detail: '已修复结算报错。空购物车的总价为 0，并补充了回归测试。' } }
+        return { structured: { status, summary: '修复空购物车结算', detail: '已修复结算报错。空购物车的总价为 0，并补充了回归测试。' } }
       })(),
-    }))
+    }), { globalConfigDir: path.join(repo.root, '.git', 'review-settings') })
     browser = await chromium.launch({ channel: 'msedge', headless: true })
     const page = await browser.newPage({ viewport: { width: 1440, height: 900 } })
     const errors = []
@@ -70,6 +76,7 @@ test('对话完成后可复核多个文件，切换布局或双击定位时保�
     await page.getByRole('log', { name: '会话记录' }).getByText('已修复结算报错。空购物车的总价为 0，并补充了回归测试。', { exact: false }).waitFor()
     assert.equal(await summary.locator('.review-file').count(), 3)
     assert.equal(await summary.locator('.change-heading .review-stats').textContent(), '+7−1')
+    assert.equal(await page.locator('.chat-client-link').getAttribute('href'), 'codex://threads/01a283be-4466-70b1-8874-018c1658b8be')
     assert.deepEqual(diffs, [])
     await draft.fill('再检查一下商品数量。')
     await button('Review').click()
@@ -103,15 +110,13 @@ test('对话完成后可复核多个文件，切换布局或双击定位时保�
     assert.equal(await draft.inputValue(), '再检查一下商品数量。')
     await page.setViewportSize({ width: 1440, height: 900 })
     await button('返回缺陷列表').click()
-    const file = page.locator('.bf-file').filter({ hasText: 'src/cart.js' })
-    if (!await file.isVisible()) await page.locator('.bf-bug-compact-main').click()
-    assert.equal(await detail.textContent(), '修复空购物车结算')
-    assert.equal(await detail.locator('*').count(), 0)
-    await file.click()
-    const diff = page.getByRole('dialog', { name: '代码差异' })
-    await diff.locator('.compare.stack .pane-1 .changed').first().waitFor()
-    await diff.getByRole('button', { name: '左右比对' }).click()
-    assert.equal(await diff.locator('.compare.side .pane-0 .gap').count(), 2)
+    if (!await detail.count()) await button('展开详情').click()
+    assert.equal(await page.locator('.bf-bug .bf-file-list, .bf-bug .bf-files-head').count(), 0)
+    assert.doesNotMatch(await page.locator('.bf-bug').innerText(), /cart\.js|修改文件|个文件/)
+    if (status === 'fixed') {
+      assert.equal(await detail.textContent(), '修复空购物车结算')
+      assert.equal(await detail.locator('*').count(), 0)
+    }
     assert.deepEqual(errors, [])
   } finally {
     finishRepair()

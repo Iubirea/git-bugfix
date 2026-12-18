@@ -43,7 +43,7 @@ function jsonResponse(value, status = 200) {
  */
 export function apply(ctx) {
   const store = new RepoStore({ ctx, logger: ctx.logger })
-  const fixer = new Fixer({ ctx, store })
+  const fixer = new Fixer({ ctx, store, loadModels })
   ctx.fixer = fixer
 
   /**
@@ -106,16 +106,21 @@ export function apply(ctx) {
   route('/api/git-bugfix/state', 'GET', 'none', async ({ facts }) => ({ ok: true, state: await fixer.getState(facts) }))
 
   // Settings and the conversation composer share a single authoritative catalog.
-  let loadingModels, catalog
-  function loadModels(cwd) {
-    loadingModels ??= listCodexModels(cwd).then(result => {
-      catalog = result
+  const catalogs = new Map()
+  function loadModels(cwd, refresh = false) {
+    const cached = catalogs.get(cwd)
+    if (cached && (!refresh || cached.loading)) return cached.result
+    const entry = { loading: true }
+    entry.result = listCodexModels(cwd).then(result => {
+      entry.loading = false
+      if (result.error) catalogs.delete(cwd)
       return result
-    }).finally(() => { loadingModels = null })
-    return loadingModels
+    })
+    catalogs.set(cwd, entry)
+    return entry.result
   }
   route('/api/git-bugfix/models', 'GET', 'none', async ({ facts }) => {
-    const result = await loadModels(facts.cwd)
+    const result = await loadModels(facts.cwd, true)
     return { ok: !result.error, ...result }
   })
 
@@ -125,18 +130,12 @@ export function apply(ctx) {
   route('/api/git-bugfix/conversation', 'GET', 'none', async ({ facts, params }) =>
     fixer.conversation(facts, params.get('key'), params.get('conversationId'), params.get('cursor')))
 
-  async function validateModel(cwd, model) {
-    if (model === undefined || model === '') return
-    const result = await (loadingModels ?? catalog ?? loadModels(cwd))
-    if (!result.models?.some(item => item.id === model)) {
-      throw new FixerError('invalid-model', result.error || '所选模型不可用，请刷新模型列表后重新选择。')
-    }
-  }
-
   route('/api/git-bugfix/message', 'POST', 'json', async ({ facts, body }) => {
-    await validateModel(facts.cwd, body?.codexModel)
     return { ok: true, state: await fixer.sendMessage(facts, body ?? {}) }
   })
+
+  route('/api/git-bugfix/follow-up', 'POST', 'json', async ({ facts, body }) =>
+    ({ ok: true, state: await fixer.manageFollowUp(facts, body ?? {}) }))
 
   route('/api/git-bugfix/conversation-access', 'POST', 'json', async ({ facts, body }) =>
     ({ ok: true, state: await fixer.setConversationAccess(facts, body ?? {}) }))
@@ -285,10 +284,12 @@ export function apply(ctx) {
 
   route('/api/git-bugfix/settings', 'POST', 'json', async ({ facts, body }) => {
     const codexModel = body?.codexModel
-    await validateModel(facts.cwd, codexModel)
     const state = await fixer.updateSettings(facts, {
       codexModel,
+      codexReasoningEffort: body?.codexReasoningEffort,
       chatAccess: body?.chatAccess,
+      showContextUsage: body?.showContextUsage,
+      followUpMode: body?.followUpMode,
       parallel: body?.parallel,
       verify: body?.verify,
       skillPaths: body?.skillPaths, useAllSkills: body?.useAllSkills,
@@ -296,7 +297,7 @@ export function apply(ctx) {
       commitTemplate: body?.commitTemplate,
       autoApply: body?.autoApply,
       diagnoseMode: body?.diagnoseMode,
-      subagentProvider: 'codex',
+      subagentProvider: body?.showContextUsage === undefined && body?.followUpMode === undefined ? 'codex' : undefined,
     })
     return { ok: true, state }
   })

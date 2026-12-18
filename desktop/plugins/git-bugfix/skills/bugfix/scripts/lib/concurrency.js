@@ -10,6 +10,7 @@ import { randomUUID } from 'node:crypto'
 import { unlinkSync } from 'node:fs'
 import { mkdir, readFile, readdir, rename, stat, unlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
+import { normalizeEffort } from './reasoning.js'
 import { clampParallel, normalizeDiagnoseMode, normalizeSubagentProvider } from './state.js'
 
 const MUTEX_STALE_MS = 5000
@@ -59,6 +60,7 @@ export function repairSettings(source) {
   return {
     autoApply: source.autoApply !== false,
     verify: source.verify === true,
+    codexReasoningEffort: normalizeEffort(source.codexReasoningEffort),
     codexModel: typeof source.codexModel === 'string' ? source.codexModel : '',
     diagnoseMode: normalizeDiagnoseMode(source.diagnoseMode),
     commitTemplate: typeof source.commitTemplate === 'string' ? source.commitTemplate : '',

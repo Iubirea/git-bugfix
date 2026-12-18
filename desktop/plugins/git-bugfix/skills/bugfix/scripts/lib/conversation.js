@@ -21,14 +21,86 @@ function legacyMessages(fix) {
 
 // Project only the public conversation. Keep the original log and byte cursor
 // intact for resuming a repair, even when a page contains only internal events.
-export function displayMessages(messages) {
+const STEP_KINDS = new Set(['command', 'mcp', 'image', 'change'])
+
+export function displayMessages(messages, options = {}) {
+  const { runningIds, append = false } = options
+  const hasRunningSet = runningIds instanceof Set
   const visible = []
-  for (const { role, text, detail } of messages) {
+  const stepById = new Map()
+  const settlePending = () => {
+    if (hasRunningSet) return
+    for (const step of stepById.values()) {
+      if (step.status === 'running') step.status = 'completed'
+    }
+  }
+  for (const item of messages) {
+    const { role, text, detail, at, meta } = item
+    const info = meta && typeof meta === 'object' ? meta : {}
     if (role === 'user' || role === 'error' || role === 'batch') {
+      settlePending()
       visible.push({ role: role === 'batch' ? 'user' : role, text })
       continue
     }
+    if (role === 'tool') {
+      if (!text?.trim()) continue
+      const id = typeof info.id === 'string' ? info.id : ''
+      const kind = STEP_KINDS.has(info.kind) ? info.kind : 'command'
+      const running = hasRunningSet ? (id !== '' && runningIds.has(id)) : id !== ''
+      const step = {
+        role: 'step',
+        id,
+        kind,
+        text,
+        status: running ? 'running' : 'completed',
+        ...(typeof at === 'number' ? { at } : {}),
+      }
+      visible.push(step)
+      if (id) stepById.set(id, step)
+      continue
+    }
+    if (role === 'tool-end') {
+      const id = typeof info.id === 'string' ? info.id : ''
+      const status = info.status === 'failed' ? 'failed' : 'completed'
+      const exitCode = typeof info.exitCode === 'number' ? info.exitCode : undefined
+      const durationMs = typeof info.durationMs === 'number' && info.durationMs >= 0 ? info.durationMs : undefined
+      const existing = id ? stepById.get(id) : undefined
+      if (existing) {
+        existing.status = status
+        if (STEP_KINDS.has(info.kind)) existing.kind = info.kind
+        if (exitCode !== undefined) existing.exitCode = exitCode
+        const elapsed = durationMs ?? (typeof at === 'number' && typeof existing.at === 'number' ? Math.max(0, at - existing.at) : undefined)
+        if (elapsed !== undefined) existing.durationMs = elapsed
+      } else if (append && id) {
+        visible.push({
+          role: 'step-update',
+          id,
+          ...(STEP_KINDS.has(info.kind) ? { kind: info.kind } : {}),
+          status,
+          ...(exitCode !== undefined ? { exitCode } : {}),
+          ...(durationMs !== undefined ? { durationMs } : {}),
+          ...(typeof at === 'number' ? { at } : {}),
+        })
+      }
+      continue
+    }
+    if (role === 'change') {
+      const changePath = typeof info.path === 'string' && info.path.trim() ? info.path.trim() : text?.trim()
+      if (!changePath) continue
+      const changeKind = typeof info.changeKind === 'string' ? info.changeKind : ''
+      visible.push({
+        role: 'step',
+        id: typeof info.id === 'string' ? info.id : '',
+        kind: 'change',
+        text: changePath,
+        ...(changeKind ? { changeKind } : {}),
+        status: 'completed',
+        ...(typeof at === 'number' ? { at } : {}),
+      })
+      continue
+    }
     if (role !== 'assistant' && role !== 'legacy') continue
+    settlePending()
     let body = role === 'legacy' ? detail : text
     if (role === 'assistant' && text.trimStart().startsWith('{')) {
       let report
@@ -74,9 +146,9 @@ export async function readConversation(root, bug, cursor = '') {
   return { version: prefix + consumed, messages, append: start > 0 }
 }
 
-export function appendMessage(root, bug, role, text, source) {
+export function appendMessage(root, bug, role, text, source, meta) {
   const id = bug.conversationId
-  const message = { role, text, at: Date.now(), source }
+  const message = { role, text, at: Date.now(), source, ...(meta && typeof meta === 'object' ? { meta } : {}) }
   // Capture the old guidance before continueFix adds the new user message.
   const legacy = legacyMessages(bug.fix)
   const write = (pending.get(id) ?? Promise.resolve()).then(async () => {
