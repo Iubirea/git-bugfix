@@ -266,6 +266,59 @@ test('交互式 CLI 按轮切换沙箱和审批人，续聊时传递模型并只
   }
 })
 
+test('仅在恢复记录不存在时新建 Codex 会话，同一条消息只提交一次', async t => {
+  mockCli(t, `
+    const methods = []
+    const failure = process.env.BUGFIX_TEST_RPC_FAILURE
+    const emit = value => console.log(JSON.stringify(value))
+    require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+      const { id, method, params } = JSON.parse(line)
+      methods.push(method)
+      if (method === 'initialize') emit({ id, result: {} })
+      if (method === 'thread/resume' && failure !== 'turn') {
+        const message = failure === 'missing' ? 'no rollout found for thread id ' + params.threadId : 'private config value'
+        return emit({ id, error: { code: -32600, message } })
+      }
+      if (method === 'thread/start' || method === 'thread/resume') {
+        emit({ id, result: { ...params, thread: { id: 'new-thread' }, sandbox: { type: 'dangerFullAccess' } } })
+      }
+      if (method === 'turn/start') {
+        if (failure === 'turn') return emit({ id, error: { code: -32602, message: 'private input' } })
+        emit({ id, result: {} })
+        const { threadId, input } = params
+        const text = JSON.stringify({ methods, threadId, input })
+        emit({ method: 'item/completed', params: { threadId, item: { type: 'agentMessage', text } } })
+        emit({ method: 'turn/completed', params: { threadId, turn: { status: 'completed' } } })
+      }
+    })`)
+
+  for (const failure of ['missing', 'resume', 'turn']) {
+    const saved = []
+    const roles = []
+    const turn = {
+      cwd: process.cwd(), signal: AbortSignal.timeout(5000), access: 'full', input: '继续分析', schema: {},
+      onMessage: role => roles.push(role),
+      conversation: { threadId: 'old-thread', onThread: id => saved.push(id) },
+    }
+    const result = runInteractive(turn, 'codex', { ...process.env, BUGFIX_TEST_RPC_FAILURE: failure })
+    if (failure === 'missing') {
+      assert.deepEqual(await result, {
+        methods: ['initialize', 'initialized', 'thread/resume', 'thread/start', 'turn/start'],
+        threadId: 'new-thread', input: [{ type: 'text', text: '继续分析', text_elements: [] }],
+      })
+      assert.deepEqual(saved, ['new-thread'])
+      assert.deepEqual(roles, ['system', 'prompt', 'assistant'])
+    } else if (failure === 'resume') {
+      await assert.rejects(result, { message: 'Codex 请求失败（thread/resume，错误码 -32600）。请检查 CLI 版本和配置。' })
+      assert.deepEqual(saved, [])
+      assert.deepEqual(roles, [])
+    } else {
+      await assert.rejects(result, { message: 'Codex 请求失败（turn/start，错误码 -32602）。请检查 CLI 版本和配置。' })
+      assert.deepEqual(roles, ['prompt'])
+    }
+  }
+})
+
 test('语音输入在完成录制后填充到会话栏，不自动发送', { skip: process.platform !== 'win32' }, async t => {
   const { chromium } = await import('playwright-core')
   const repo = await makeTempRepo()

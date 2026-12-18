@@ -53,6 +53,8 @@ export async function runInteractive(turn, bin, env) {
   }
   const timeout = setTimeout(stop, 120000)
   let threadId, answer
+  const resumeId = conversation.threadId
+  let threadMethod = resumeId ? 'thread/resume' : 'thread/start'
   let steerId = 4
   let pendingSteer
   const compactions = new Set()
@@ -98,12 +100,23 @@ export async function runInteractive(turn, bin, env) {
         continue
       }
       if (id === 4) continue // Naming is optional and must never interrupt a repair.
-      if (event.error) throw Error('Codex 未接受当前模型、权限或会话参数，请检查 CLI 版本和配置。')
+      if (event.error) {
+        const { code, message } = event.error
+        // A stopped first turn can leave a saved ID before Codex writes its rollout.
+        if (id === 2 && threadMethod === 'thread/resume' && code === -32600 &&
+            message === `no rollout found for thread id ${resumeId}`) {
+          threadMethod = 'thread/start'
+          send({ id: 2, method: threadMethod, params: { ...options, ephemeral: false } })
+          continue
+        }
+        const request = { 1: 'initialize', 2: threadMethod, 3: 'turn/start' }[id] ?? 'app-server'
+        const diagnostic = Number.isInteger(code) ? `${request}，错误码 ${code}` : request
+        throw Error(`Codex 请求失败（${diagnostic}）。请检查 CLI 版本和配置。`)
+      }
       if (id === 1) {
         send({ method: 'initialized' })
-        const resume = conversation.threadId
-        send({ id: 2, method: resume ? 'thread/resume' : 'thread/start',
-          params: resume ? { ...options, threadId: resume, excludeTurns: true } : { ...options, ephemeral: false } })
+        send({ id: 2, method: threadMethod,
+          params: resumeId ? { ...options, threadId: resumeId, excludeTurns: true } : { ...options, ephemeral: false } })
       } else if (id === 2) {
         if (result.sandbox?.type !== (full ? 'dangerFullAccess' : 'workspaceWrite') ||
             (!full && result.sandbox.networkAccess) || result.approvalPolicy !== options.approvalPolicy ||
@@ -113,6 +126,9 @@ export async function runInteractive(turn, bin, env) {
         threadId = result.thread.id
         await conversation.onThread(threadId)
         signal.throwIfAborted()
+        if (resumeId && threadMethod === 'thread/start') {
+          onMessage?.('system', '原 Codex 会话记录不可用，已在原工作区新建会话。')
+        }
         onMessage?.('prompt', input)
         turn.sent = true
         turn.started = true
@@ -123,7 +139,7 @@ export async function runInteractive(turn, bin, env) {
       } else if (id === 3) {
         clearTimeout(timeout)
         enableSteering(result?.turn?.id)
-        if (!conversation.threadId && conversation.title) {
+        if (threadMethod === 'thread/start' && conversation.title) {
           send({ id: 4, method: 'thread/name/set', params: { threadId, name: conversation.title } })
         }
       } else if (threadId && params?.threadId === threadId) {
