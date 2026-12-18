@@ -33,6 +33,9 @@ __pycache__/
 !/build/*.css
 !/build/*.mjs
 !/build/package*.json
+!/build/release/
+/build/release/*
+!/build/release/package.cmd
 !/build/test/
 /build/test/*
 !/build/test/*.mjs

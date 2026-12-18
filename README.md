@@ -433,7 +433,7 @@ npm test
 
 ### 使用 package.bat 一键打包
 
-1. 在 Windows x64 上安装 Node.js 26.x（建议使用 26.5.0）及 npm。请保留完整仓库目录，确保 npm 可以联网下载依赖。
+1. 在 Windows x64 上使用 Node.js 20 或更新版本及 npm。请保留完整仓库目录，确保 npm 可以联网下载依赖。打包脚本会把发布用的 Node.js 26.5.0 安装到 `build/release/node_modules`，系统的 Node.js 版本保持原样。
 2. 双击仓库根目录的 `package.bat`，或在该目录的 PowerShell 中运行 `.\package.bat`。
 3. 按下一个数字键选择版本。每次只生成一个版本，按 `0` 退出。
 
