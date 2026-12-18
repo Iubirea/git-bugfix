@@ -91,7 +91,7 @@
       'notice.folderSkipped': '有 {count} 个附件未导入：{list}',
       'bug.attachmentOpen': '打开附件',
       'settings.title': '修复设置',
-      'settings.required': '请先检出本地分支，或关闭自动提交并选择基线。',
+      'settings.required': '请先在设置中选择本项目的本地基线分支。',
       'settings.save': '保存设置',
       'settings.saved': '设置已保存',
       'settings.dirty': '有未保存的修改',
@@ -108,8 +108,8 @@
       'settings.commitTemplate': '提交注释模板',
       'settings.commitTemplateHint': '修复提交按此模板生成；留空使用默认：{template}。占位符：{id} {title} {summary} {severity} {state} {link} {date}',
       'settings.commitPreview': '预览：',
-      'settings.autoApply': '自动提交到项目当前分支',
-      'settings.autoApplyHint': '修复成功后自动合入项目当前检出的本地分支，不推送。关闭后可手动合入 bug-fix 分支，审查后再合并。',
+      'settings.autoApply': '自动应用到项目基线分支',
+      'settings.autoApplyHint': '修复成功后自动将任务提交 cherry-pick 到本项目的基线分支。关闭后可手动确认应用。仅本地提交，不推送。',
       'settings.verify': '修复后编译验证',
       'settings.verifyHint': '开启后每个缺陷修完会按仓库 skill 流程编译验证，速度明显变慢；默认关闭。遇到权限/沙箱拒绝会暂停为「待补充」。',
       'settings.composer': '编辑器',
@@ -142,7 +142,7 @@
       'settings.invalidBranch': '请选择一个基线分支',
       'settings.invalidParallel': '并行数需为 1–8 的整数',
       'setup.title': '开始前先完成设置',
-      'setup.detail': '自动提交跟随项目当前分支。关闭自动提交后可手动选择基线分支。',
+      'setup.detail': '请在设置中选择本项目的基线分支。手动和自动应用都使用该本地分支。',
       'integration.title': '本地 bug-fix 分支',
       'integration.branchMissing': '分支不存在',
       'integration.baseLabel': '基于',
@@ -157,23 +157,24 @@
       'integration.resetCancel': '取消',
       'integration.resetHint': '会删除本地 bug-fix 分支及其工作区，已合入的修复提交将丢失（缺陷回到「修复完成」，可重新合入）。',
       'integration.resetDone': '已放弃 bug-fix 分支',
-      'integration.none': '修复完成后可手动合入本地 bug-fix 分支，审查后再合并到基线。',
+      'integration.none': '修复完成后可逐条或全部应用到项目基线分支，仅本地提交，不推送。',
       'integration.mergeConflictTitle': 'bug-fix 分支合并冲突：需要人工解决',
       'integration.mergeConflictDetail': '把 bug-fix 分支合并到基线分支 {branch} 时产生冲突。请在下方目录解决冲突文件，然后点击「继续合并」；或中止本次合并。',
-      'action.applyToBranch': '合入 bug-fix 分支',
-      'action.applyToBranchHint': '把该缺陷的修复提交 cherry-pick 到当前 bug-fix 分支（仅本地）',
-      'action.applyAll': '全部合入 bug-fix 分支 ({count})',
-      'notice.applied': '已合入缺陷 {id} 到 bug-fix 分支',
-      'notice.appliedAll': '已批量合入待应用修复',
+      'action.applyAll': '全部应用到基线分支 ({count})',
+      'progress.applyAll': '正在批量应用到基线分支…',
+      'progress.apply': '正在应用到基线分支…',
+      'progress.markFixed': '正在标记为已修复…',
+      'notice.appliedAll': '已将全部待应用修复提交到本地基线分支',
       'action.startAll': '自动修复',
       'action.stop': '停止修复',
+      'action.stopping': '正在停止…',
       'action.fix': '修复',
       'action.retry': '重新修复',
       'action.retryConfirm': '确认重新修复',
       'action.retryCancel': '取消',
-      'action.retryHintChanges': '重新修复会删除当前修复工作区、分支和未合并的改动。',
+      'action.retryHintChanges': '确认后将删除本轮工作区和未合入的改动，清空对话详情和聊天附件，并初始化新会话。缺陷自身附件保留。',
       'action.merge': '应用到基线分支',
-      'action.mergeHint': '把该缺陷的修复提交 cherry-pick 到基线分支（仅本地，不推送）',
+      'action.mergeHint': '提交工作区改动（跳过 bin、obj 等构建产物），再 cherry-pick 到本地基线分支，不推送。',
       'action.discard': '丢弃修复',
       'action.markFixed': '标记已修复',
       'action.delete': '删除',
@@ -184,7 +185,7 @@
       'action.withdraw': '撤回重修',
       'action.withdrawConfirm': '确认撤回',
       'action.withdrawCancel': '取消',
-      'action.withdrawHint': '从本地 bug-fix 分支撤回这条修复，退回「待修复」以便补充描述后重新修复',
+      'action.withdrawHint': '撤回本地 bug-fix 分支上的修复，清空对话详情和聊天附件，并初始化新会话。',
       'action.clear': '清空列表',
       'action.clearConfirm': '确认清空',
       'action.clearCancel': '取消',
@@ -288,9 +289,9 @@
       'bug.editTitleLabel': '问题概述 *',
       'bug.editAnalysisLabel': '详细描述（支持 Ctrl+V 粘贴截图）',
       'bug.editTitleEmpty': '问题概述不能为空',
-      'bug.imagesLabel': '附带截图（{count}/4，丢弃任务后自动清理）',
+      'bug.imagesLabel': '缺陷截图（{count}/4，丢弃修复后保留）',
       'bug.pasteImageHint': '支持在输入框内 Ctrl+V 粘贴截图（最多 4 张，单张 ≤4MB）',
-      'bug.autoApplyOff': '自动合入已关闭，确认修改后点击「合入 bug-fix 分支」。',
+      'bug.autoApplyOff': '自动应用已关闭，检查改动后请点击「应用到基线分支」。',
       'bug.liveTitle': '只读进度（工作区实时改动）',
       'bug.liveNoChanges': 'AI 正在分析或读取代码，暂未产生文件改动…',
       'bug.livePhasePreparing': '正在准备隔离工作区与提示词…',
@@ -327,11 +328,13 @@
       'textImport.cancel': '取消',
       'notice.batchStarted': '已开始自动修复',
       'notice.stopped': '已请求停止所有修复',
-      'notice.merged': '已把缺陷 {id} 的修复合入 bug-fix 分支（本地提交，未推送）',
+      'notice.merged': '缺陷 {id} 已应用到本地基线分支 {branch}，未推送',
       'notice.integrated': '已把 bug-fix 分支合并到基线分支（本地提交，未推送）',
       'notice.continued': '已继续合并',
       'notice.aborted': '已中止合并，可重试应用',
-      'notice.discarded': '已丢弃缺陷 {id} 的修复并重置为待修复',
+      'notice.workerOutdated': '项目服务版本过旧，操作未执行。请等待当前任务结束后重新打开项目，再确认操作。',
+      'notice.resetFailed': '项目服务未返回新会话，请重新打开项目并检查缺陷状态。',
+      'notice.discarded': '已丢弃缺陷 {id} 的修复并清空对话详情',
       'notice.markedFixed': '已将 {id} 标记为已修复',
       'notice.deleted': '已删除 {id}',
       'notice.stoppedOne': '已请求停止 {id}',
@@ -397,7 +400,7 @@
       'notice.folderSkipped': '{count} attachments were skipped: {list}',
       'bug.attachmentOpen': 'Open attachment',
       'settings.title': 'Fix settings',
-      'settings.required': 'Choose the base branch to start fixing.',
+      'settings.required': 'Choose a local base branch in this project’s settings.',
       'settings.save': 'Save settings',
       'settings.saved': 'Settings saved',
       'settings.dirty': 'Unsaved changes',
@@ -414,8 +417,8 @@
       'settings.commitTemplate': 'Commit message template',
       'settings.commitTemplateHint': 'Each fix commit is rendered from this template; leave it empty for the default: {template}. Placeholders: {id} {title} {summary} {severity} {state} {link} {date}',
       'settings.commitPreview': 'Preview: ',
-      'settings.autoApply': 'Automatically commit to the current project branch',
-      'settings.autoApplyHint': 'Each task runs in its own worktree. Completed fixes are committed to the checked-out project branch without pushing. Turn off to review on the bug-fix branch before merging.',
+      'settings.autoApply': 'Automatically apply to the project base branch',
+      'settings.autoApplyHint': 'Cherry-pick successful fixes onto this project’s base branch. Turn off to review and apply manually. All commits stay local.',
       'settings.verify': 'Build verification after each fix',
       'settings.verifyHint': 'When on, each fix follows the repository skill to build and verify. Slower; off by default. Permission/sandbox denials pause the defect as Needs input.',
       'settings.composer': 'Editor',
@@ -448,7 +451,7 @@
       'settings.invalidBranch': 'Choose a base branch',
       'settings.invalidParallel': 'Parallel fixes must be an integer between 1 and 8',
       'setup.title': 'Complete the settings first',
-      'setup.detail': 'Choose the local branch fixes are based on. On the first fix a local bug-fix branch is created from it automatically.',
+      'setup.detail': 'Choose a local base branch for this project. Both manual and automatic applies use this branch.',
       'integration.title': 'Local bug-fix branch',
       'integration.branchMissing': 'Branch missing',
       'integration.baseLabel': 'Based on',
@@ -463,23 +466,24 @@
       'integration.resetCancel': 'Cancel',
       'integration.resetHint': 'Deletes the local bug-fix branch and its worktree. Commits already applied to it are lost (defects return to Fixed so they can be applied again).',
       'integration.resetDone': 'Abandoned the bug-fix branch',
-      'integration.none': 'Apply fixes to the local bug-fix branch for review before merging.',
+      'integration.none': 'Review completed fixes and apply them individually or together to the local base branch. Nothing is pushed.',
       'integration.mergeConflictTitle': 'Bug-fix branch merge conflict: manual resolution needed',
       'integration.mergeConflictDetail': 'Merging the bug-fix branch into base branch {branch} produced conflicts. Resolve the files in the directory below, then click "Continue merge"; or abort this merge.',
-      'action.applyToBranch': 'Apply to bug-fix branch',
-      'action.applyToBranchHint': 'Cherry-picks this fix commit onto the current bug-fix branch (local only)',
-      'action.applyAll': 'Apply all ({count})',
-      'notice.applied': 'Applied defect {id} to the bug-fix branch',
-      'notice.appliedAll': 'Applied pending fixes to the bug-fix branch',
+      'action.applyAll': 'Apply all to base branch ({count})',
+      'progress.applyAll': 'Applying all fixes to the base branch…',
+      'progress.apply': 'Applying the fix to the base branch…',
+      'progress.markFixed': 'Marking the defect as fixed…',
+      'notice.appliedAll': 'Applied all pending fixes to the local base branch',
       'action.startAll': 'Fix all',
       'action.stop': 'Stop',
+      'action.stopping': 'Stopping…',
       'action.fix': 'Fix',
       'action.retry': 'Fix again',
       'action.retryConfirm': 'Confirm re-fix',
       'action.retryCancel': 'Cancel',
-      'action.retryHintChanges': 'Re-fixing deletes the current worktree, branch, and unmerged changes.',
+      'action.retryHintChanges': 'Confirming removes this worktree and unmerged edits, clears the conversation and chat uploads, and starts a new session. Defect attachments are kept.',
       'action.merge': 'Apply to base branch',
-      'action.mergeHint': 'Cherry-picks the fix commit onto the base branch locally; nothing is pushed',
+      'action.mergeHint': 'Commit worktree edits, skip build outputs, and cherry-pick onto the local base branch. Nothing is pushed.',
       'action.discard': 'Discard fix',
       'action.markFixed': 'Mark fixed',
       'action.delete': 'Delete',
@@ -490,7 +494,7 @@
       'action.withdraw': 'Withdraw',
       'action.withdrawConfirm': 'Confirm withdraw',
       'action.withdrawCancel': 'Cancel',
-      'action.withdrawHint': 'Revert this fix from the local bug-fix branch and return it to Pending',
+      'action.withdrawHint': 'Withdraw this fix from the local review branch, clear its conversation and chat uploads, and start a new session.',
       'action.clear': 'Clear list',
       'action.clearConfirm': 'Confirm clear',
       'action.clearCancel': 'Cancel',
@@ -594,9 +598,9 @@
       'bug.editTitleLabel': 'Title *',
       'bug.editAnalysisLabel': 'Details (supports Ctrl+V image paste)',
       'bug.editTitleEmpty': 'Title cannot be empty',
-      'bug.imagesLabel': 'Screenshots ({count}/4, auto-cleaned on merge/discard)',
+      'bug.imagesLabel': 'Defect screenshots ({count}/4, kept when discarding a fix)',
       'bug.pasteImageHint': 'Paste screenshots with Ctrl+V (max 4, ≤4MB each)',
-      'bug.autoApplyOff': 'Automatic apply is off. After reviewing, click "Apply to bug-fix branch".',
+      'bug.autoApplyOff': 'Automatic apply is off. Review the changes and select “Apply to base branch”.',
       'bug.liveTitle': 'Read-only progress (live worktree changes)',
       'bug.liveNoChanges': 'AI is analyzing the codebase; no file changes yet…',
       'bug.livePhasePreparing': 'Preparing isolated worktree and prompt…',
@@ -633,12 +637,14 @@
       'textImport.cancel': 'Cancel',
       'notice.batchStarted': 'Started automatic fixing',
       'notice.stopped': 'Requested stop for all fixes',
-      'notice.merged': 'Applied defect {id} to the bug-fix branch (local commit, not pushed)',
+      'notice.merged': 'Applied defect {id} to local base branch {branch}. Nothing was pushed.',
       'notice.integrated': 'Merged the bug-fix branch into the base branch (local commit, not pushed)',
       'notice.continued': 'Merge continued',
       'notice.aborted': 'Merge aborted; you can apply again',
       'notice.started': 'Started fixing',
-      'notice.discarded': 'Discarded defect {id} fix and reset to pending',
+      'notice.workerOutdated': 'This action requires a newer project service. Wait for active tasks to finish, then reopen the project and try again.',
+      'notice.resetFailed': 'The project service did not return a new conversation. Reopen the project and check the defect.',
+      'notice.discarded': 'Discarded the fix for defect {id} and cleared its conversation',
       'notice.markedFixed': 'Marked {id} as fixed',
       'notice.deleted': 'Deleted {id}',
       'notice.stoppedOne': 'Requested stop for {id}',
@@ -772,6 +778,9 @@
      * @param {object} payload - extra JSON fields.
      * @returns {Promise<object>} the Host payload.
      */
+    let outdatedWorker = false
+    const resetActions = new Set([API.discard, API.retry, API.withdraw])
+    const needsCurrentWorker = new Set([...resetActions, API.merge, API.markFixed, API.applyAll, API.fix, API.batch, API.continue])
     let activeProjectId = ''
     let defaultProjectId = ''
     function withProject(url) {
@@ -790,6 +799,9 @@
     }
 
     async function postJson(sessionId, cwd, path, payload) {
+      if (outdatedWorker && (needsCurrentWorker.has(path) || (path === API.message && ['start', 'continue'].includes(payload.mode)))) {
+        throw new Error(t('notice.workerOutdated'))
+      }
       const response = await localFetch(path, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
@@ -804,10 +816,28 @@
       if (!response.ok || data === null || data.ok !== true) {
         throw new Error((data !== null && typeof data.error === 'string' ? data.error : '') || `请求失败（HTTP ${response.status}）`)
       }
+      if (resetActions.has(path)) {
+        const nextId = data.state?.bugs?.find(bug => bug.key === payload.key)?.conversationId
+        if (!nextId || nextId === payload.conversationId) throw new Error(t('notice.resetFailed'))
+      }
       if (path === API.settings && payload.chatAccess !== undefined && data.state?.settings?.chatAccess !== payload.chatAccess) {
         throw new Error('权限未保存。请等待运行中的任务结束后，重新打开项目以更新工作台服务。')
       }
       return data
+    }
+
+    const backgroundActions = new Set([API.fix, API.retry, API.continue, API.batch, API.stop, API.message])
+    const applyProgressLabels = {
+      [API.merge]: 'progress.apply',
+      [API.applyAll]: 'progress.applyAll',
+      [API.markFixed]: 'progress.markFixed',
+    }
+
+    function hasActiveWork(data) {
+      return data?.batch?.running === true
+        || data?.batch?.activeKeys?.length > 0
+        || (data?.counts?.preparing ?? 0) + (data?.counts?.running ?? 0) > 0
+        || data?.merge?.aiResolving === true
     }
 
     /**
@@ -820,7 +850,9 @@
     function useBugfix(sessionId, cwd, t) {
       const [snap, setSnap] = useState({ status: 'loading', data: null, error: '' })
       const [version, setVersion] = useState(0)
+      const [pollUntil, setPollUntil] = useState(0)
       const [busy, setBusy] = useState(false)
+      const [applyProgress, setApplyProgress] = useState('')
       const [noticeState, setNoticeState] = useState({ text: '', seq: 0 })
       const notice = noticeState.text
       const setNotice = useCallback(value => {
@@ -830,6 +862,9 @@
       const [actionError, setActionError] = useState('')
       const alive = useRef(true)
       const requestRef = useRef(undefined)
+      const project = useMemo(() => ({ sessionId, cwd }), [sessionId, cwd])
+      const currentProject = useRef(project)
+      currentProject.current = project
 
       useEffect(() => {
         alive.current = true
@@ -841,6 +876,7 @@
 
       const load = useCallback(async () => {
         if (typeof sessionId !== 'string' || sessionId === '' || typeof cwd !== 'string' || cwd === '') return
+        if (currentProject.current !== project) return
         if (requestRef.current !== undefined) requestRef.current.abort()
         const controller = new AbortController()
         requestRef.current = controller
@@ -855,36 +891,35 @@
           if (!response.ok || data === null || data.ok !== true) {
             throw new Error(typeof data?.error === 'string' && data.error !== '' ? data.error : `HTTP ${response.status}`)
           }
-          if (!alive.current || controller.signal.aborted) return
+          if (!alive.current || controller.signal.aborted || currentProject.current !== project) return
           setSnap({ status: 'ready', data: data.state, error: '' })
           setVersion(value => value + 1)
         } catch (error) {
-          if (controller.signal.aborted || !alive.current) return
+          if (controller.signal.aborted || !alive.current || currentProject.current !== project) return
           const message = error instanceof Error ? error.message : String(error)
           setVersion(value => value + 1)
           setSnap(previous => previous.data !== null
             ? { ...previous, error: message }
             : { status: 'error', data: null, error: message })
         }
-      }, [sessionId, cwd])
+      }, [sessionId, cwd, project])
 
       useEffect(() => {
-        setSnap(previous => ({ status: 'loading', data: previous.data, error: '' }))
+        setSnap({ status: 'loading', data: null, error: '' })
+        setPollUntil(0)
+        setBusy(false)
+        setApplyProgress('')
+        setNotice('')
+        setActionError('')
         void load()
       }, [load])
 
-      const data = snap.data
-      const active = data !== null && (
-        data.batch?.running === true
-        || data.batch?.activeKeys?.length > 0
-        || (data.counts?.preparing ?? 0) + (data.counts?.running ?? 0) > 0
-        || data.merge?.aiResolving === true
-      )
+      const active = hasActiveWork(snap.data)
       useEffect(() => {
-        if (!active) return undefined
+        if (!active && Date.now() >= pollUntil) return undefined
         const timer = setTimeout(() => { void load() }, 1200)
         return () => clearTimeout(timer)
-      }, [active, version, load])
+      }, [active, pollUntil, version, load])
 
       useEffect(() => {
         if (noticeState.text === '') return undefined
@@ -895,29 +930,54 @@
       }, [noticeState.text, noticeState.seq])
 
       const applyState = useCallback(payload => {
-        if (payload !== null && typeof payload === 'object' && payload.state !== undefined) {
+        if (alive.current && currentProject.current === project && payload?.state) {
+          if (requestRef.current !== undefined) {
+            requestRef.current.abort()
+            requestRef.current = undefined
+          }
           setSnap({ status: 'ready', data: payload.state, error: '' })
           setVersion(value => value + 1)
         }
         return payload
-      }, [])
+      }, [project])
+
+      const postAction = useCallback(async (path, payload) => {
+        const response = await postJson(sessionId, cwd, path, payload ?? {})
+        if (!alive.current || currentProject.current !== project) return undefined
+        applyState(response)
+        const awaitingState = backgroundActions.has(path) && !hasActiveWork(response.state)
+        if (!response.state || awaitingState) await load()
+        if (!alive.current || currentProject.current !== project) return undefined
+        // An older worker can acknowledge a job before its snapshot shows it as active.
+        if (awaitingState) setPollUntil(Date.now() + 6000)
+        return response
+      }, [sessionId, cwd, project, applyState, load])
 
       const call = useCallback(async (path, payload, successText) => {
         if (typeof sessionId !== 'string' || sessionId === '' || typeof cwd !== 'string' || cwd === '') return undefined
+        const progress = applyProgressLabels[path]
+        if (progress) setApplyProgress(progress)
         setBusy(true)
+        setNotice('')
         setActionError('')
         try {
-          const response = await postJson(sessionId, cwd, path, payload ?? {})
-          applyState(response)
+          const response = await postAction(path, payload)
+          if (!response) return undefined
           if (typeof successText === 'string' && successText !== '') setNotice(successText)
           return response
         } catch (error) {
+          if (!alive.current || currentProject.current !== project) return
           setActionError(error instanceof Error ? error.message : String(error))
+          // A failed apply may already have saved a task commit and a pending status.
+          await load()
           return undefined
         } finally {
-          setBusy(false)
+          if (alive.current && currentProject.current === project) {
+            setBusy(false)
+            if (progress) setApplyProgress('')
+          }
         }
-      }, [sessionId, cwd, applyState])
+      }, [sessionId, cwd, project, postAction, load, setNotice])
 
       const importFile = useCallback(async (file, mode = 'replace') => {
         if (typeof sessionId !== 'string' || sessionId === '' || typeof cwd !== 'string' || cwd === '' || file === null || file === undefined) return
@@ -981,7 +1041,7 @@
         }
       }, [sessionId, cwd, applyState])
 
-      return { snap, busy, notice, actionError, call, importFile, importSkillFile, load, setActionError, setNotice }
+      return { snap, busy, applyProgress, notice, actionError, call, postAction, importFile, importSkillFile, load, setActionError, setNotice }
     }
 
     /**
@@ -1603,17 +1663,12 @@
         () => (state.branches ?? []).slice().sort((left, right) => (right.current === true) - (left.current === true) || left.name.localeCompare(right.name, 'en')),
         [state.branches],
       )
-      const currentBranchName = useMemo(
-        () => branches.find(branch => branch.current === true)?.name ?? '',
-        [branches],
-      )
-      const resolvedBaseBranch = (settings.baseBranch ?? '') !== '' ? settings.baseBranch : currentBranchName
       const autoApply = settings.autoApply !== false
       const verify = settings.verify === true
       const diagnoseMode = settings.diagnoseMode === 'thorough' ? 'thorough' : 'ask_first'
       const subagentProvider = settings.subagentProvider === 'codex' ? 'codex' : 'spawn'
       const codexModel = settings.codexModel ?? ''
-      const targetBranch = autoApply ? currentBranchName : resolvedBaseBranch
+      const targetBranch = branches.some(branch => branch.name === settings.baseBranch) ? settings.baseBranch : ''
 
       const [parallelInput, setParallelInput] = useState(String(settings.parallel ?? 1))
       const [templateInput, setTemplateInput] = useState(settings.commitTemplate ?? '')
@@ -1751,8 +1806,8 @@
               ),
               h('div', { className: 'bf-setting-row' },
                 h('div', { className: 'bf-setting-info' },
-                  h('label', { className: 'bf-setting-label', htmlFor: 'bf-base-branch' }, autoApply ? '项目当前分支' : t('settings.baseBranch')),
-                  h('div', { className: 'bf-setting-desc' }, autoApply ? '跟随项目当前检出的分支。修复期间切换分支会暂停自动合入。' : t('settings.baseBranchHint')),
+                  h('label', { className: 'bf-setting-label', htmlFor: 'bf-base-branch' }, t('settings.baseBranch')),
+                  h('div', { className: 'bf-setting-desc' }, t('settings.baseBranchHint')),
                   branches.length === 0 && h('div', { className: 'bf-field-error', style: { marginTop: '6px' } },
                     h('span', null, t('settings.noBranches')),
                     onRescan !== undefined && h('button', {
@@ -1769,7 +1824,7 @@
                     id: 'bf-base-branch',
                     className: 'bf-select bf-setting-select',
                     value: targetBranch,
-                    disabled: busy || autoApply,
+                    disabled: busy,
                     onChange: event => {
                       const next = event.target.value
                       if (next === '') {
@@ -2757,7 +2812,7 @@
         h('span', { className: 'chat-context-tip', role: 'tooltip' }, lines.map((line, i) => h('span', { key: i }, line))))
     }
 
-    function ConversationPage({ bug, settings, sessionId, cwd, t, onBack, load, call }) {
+    function ConversationPage({ bug, settings, ready, sessionId, cwd, t, onBack, load, call, postAction }) {
       const list = useRef(null)
       const input = useRef(null)
       const follow = useRef(true)
@@ -2802,11 +2857,12 @@
       const status = conversation?.queued ? 'queued' : conversation?.status ?? bug.fix.status
       const active = status === 'running' || status === 'preparing'
       const changes = useMemo(() => {
-        if (active || !Array.isArray(bug.fix.files)) return []
+        // The log and the project poll independently. Wait for the final file revision.
+        if (active || status !== bug.fix.status || !Array.isArray(bug.fix.files)) return []
         // Keep tracked edits ahead of untracked build output.
         return bug.fix.files.filter(file => !file.preExisting && !isBuildOutput(file))
           .sort((a, b) => Number(a.untracked) - Number(b.untracked))
-      }, [active, bug.fix.files])
+      }, [active, status, bug.fix.status, bug.fix.files])
       const revision = bug.fix.baseSha + ':' + bug.fix.commitSha + ':' + bug.fix.endedAt
       function openReview(path) {
         if (voice.listening) voice.toggle()
@@ -2833,8 +2889,14 @@
             const query = queryString({ sessionId, cwd, key, conversationId, cursor: cursor.current })
             const response = await localFetch(API.conversation + '?' + query, { signal })
             const data = await response.json()
-            if (!response.ok || !data.ok) throw Error(data.error || '对话加载失败')
             if (signal.aborted) return
+            if (data.code === 'unknown-bug') {
+              // Another tab may have reset or deleted this conversation.
+              onBack()
+              await load()
+              return
+            }
+            if (!response.ok || !data.ok) throw Error(data.error || '对话加载失败')
             cursor.current = data.version
             setReadError('')
             setConversation(prev => {
@@ -2856,7 +2918,7 @@
         }
         void poll()
         return () => { controller.abort(); clearTimeout(timer) }
-      }, [key, conversationId, cwd, sessionId, sending, active])
+      }, [key, conversationId, cwd, sessionId, sending, active, bug.fix.status, load])
 
       const timeline = useMemo(() => groupTimelineEntries(conversation?.messages, active), [conversation?.messages, active])
       const hasRunningStep = timeline.some(entry => entry.type === 'step-group' && entry.running)
@@ -2878,8 +2940,7 @@
       async function decide(allow) {
         setSendError('')
         try {
-          await postJson(sessionId, cwd, API.approval, { key, conversationId, id: approval.id, allow })
-          void load()
+          await postAction(API.approval, { key, conversationId, id: approval.id, allow })
         } catch (error) {
           setSendError(error.message)
           throw error
@@ -2892,15 +2953,14 @@
         setSending(true)
         setSendError('')
         try {
-          await postJson(sessionId, cwd, API.followUp, { key, conversationId, id, action })
-          void load()
+          await postAction(API.followUp, { key, conversationId, id, action })
         } catch (error) {
           setSendError(error.message)
         } finally {
           setSending(false)
         }
       }
-      const canSend = !savingAccess && !sending && !readError && !missing && !voice.listening && !!settings.baseBranch &&
+      const canSend = !savingAccess && !sending && !readError && !missing && !voice.listening && ready &&
         ['start', 'continue', 'steer'].includes(mode) && (draft.trim() !== '' || files.length > 0)
       async function send(override = false) {
         if (!canSend) return
@@ -2909,7 +2969,7 @@
         setSendError('')
         try {
           const uploads = await Promise.all(files.map(encodeChatFile))
-          await postJson(sessionId, cwd, API.message, {
+          await postAction(API.message, {
             key, conversationId, text: draft, mode: action, files: uploads, access, codexModel: model,
             // A resumed thread can retain the last turn's override. Send the displayed
             // default too when the catalog confirms it is adjustable.
@@ -2918,7 +2978,6 @@
           follow.current = true
           setFiles([])
           setDraft('')
-          void load()
         } catch (error) {
           setSendError(error.message)
         } finally {
@@ -2926,15 +2985,15 @@
           input.current?.focus()
         }
       }
-      const hint = !settings.baseBranch ? '请先检出项目的本地分支并刷新。'
+      const hint = !ready ? t('settings.required')
         : mode === 'steer' ? followUpHint
         : status === 'queued' ? '已加入自动修复队列，空出并行名额后会自动开始。'
         : mode === 'busy' ? '任务处理中，关闭窗口后仍会继续。'
         : mode === 'conflict' ? '请先处理或中止当前合并冲突。'
         : mode === 'applied' ? '请先合并到基线或撤回该修复，再继续修改。'
-        : settings.autoApply ? 'AI 在独立工作区修改代码，自动提交到当前分支 ' + settings.baseBranch + '，不推送。'
-        : 'AI 可在独立工作区修改代码，修复后由你手动合入。'
-      const canCompleteManual = !active && !sending && !completing && !approval &&
+        : settings.autoApply ? 'AI 在独立工作区修改代码，自动应用到本地基线分支 ' + settings.baseBranch + '，不推送。'
+        : '确认后将修复应用到本地基线分支 ' + settings.baseBranch + '，不推送。'
+      const canCompleteManual = mode && mode !== 'busy' && !active && !sending && !completing && !approval &&
         !['applied', 'merged', 'resolved', 'conflict', 'queued'].includes(status) &&
         (Boolean(bug.fix.worktree) || status !== 'idle')
       async function completeManualFix() {
@@ -2942,11 +3001,12 @@
         setCompleting(true)
         setSendError('')
         try {
-          await postJson(sessionId, cwd, API.markFixed, { key })
-          void load()
-        } catch (error) {
-          setSendError(error.message)
-          void load()
+          const result = await call(API.markFixed, { key })
+          const fix = result?.state?.bugs.find(item => item.key === key)?.fix
+          if (fix) setConversation(prev => prev && {
+            ...prev, status: fix.status, mode: 'start', baseBranch: fix.baseBranch,
+            branch: fix.branch, landed: fix.appliedCommitSha, error: fix.error,
+          })
         } finally {
           setCompleting(false)
         }
@@ -2961,14 +3021,14 @@
               h('h2', { id: 'chat-heading' }, '对话详情', bug.id && '  #' + bug.id),
               h(StatusBadge, { status, t })),
             h('div', { title: bug.title }, bug.title),
-            conversation?.branch && h('div', { title: '任务分支 ' + conversation.branch },
+            (conversation?.branch || conversation?.landed) && h('div', { title: conversation.landed || '任务分支 ' + conversation.branch },
               status === 'merged' && conversation.landed
                 ? conversation.baseBranch + ' · 本地提交 ' + conversation.landed.slice(0, 8)
                 : '任务分支 ' + conversation.branch)),
           canCompleteManual && h(Button, {
             variant: 'soft',
             disabled: completing,
-            title: '提交工作区改动（跳过 bin 下 dll 等产物）并 cherry-pick 到项目当前分支（不推送）',
+            title: t('action.mergeHint'),
             onClick: completeManualFix,
           }, completing ? '提交合入中…' : '手动修复完成'),
           conversation?.threadId && h('a', { className: 'bf-btn chat-client-link',
@@ -3068,7 +3128,7 @@
      * @param {object} props - block facts.
      * @returns {object} element.
      */
-    function BugBlock({ bug, t, busy, ready, settings, integrationActive, sessionId, cwd, onFix, onStopOne, onRetry, onMerge, onDiscard, onMarkFixed, onDelete, onWithdraw, onContinue, onEditDefect, onConversation, showReply, queued }) {
+    function BugBlock({ bug, t, busy, ready, settings, integrationActive, sessionId, cwd, onFix, onStopOne, onRetry, onMerge, onDiscard, onMarkFixed, onDelete, onWithdraw, onContinue, onEditDefect, onConversation, showReply, queued, stopping }) {
       const fix = bug.fix
       const status = queued ? 'queued' : fix.status
       const isHandled = status === 'applied' || status === 'merged' || status === 'discarded' || status === 'resolved'
@@ -3088,10 +3148,16 @@
       const [editRemoveImages, setEditRemoveImages] = useState([])
       const [editError, setEditError] = useState('')
       const [liveOpen, setLiveOpen] = useState(false)
-      const [confirmDiscard, setConfirmDiscard] = useState(false)
-      const [confirmDelete, setConfirmDelete] = useState(false)
-      const [confirmRetry, setConfirmRetry] = useState(false)
-      const [confirmWithdraw, setConfirmWithdraw] = useState(false)
+      const [confirmation, setConfirmation] = useState('')
+      const confirmDiscard = confirmation === 'discard'
+      const confirmDelete = confirmation === 'delete'
+      const confirmRetry = confirmation === 'retry'
+      const confirmWithdraw = confirmation === 'withdraw'
+      useEffect(() => {
+        setConfirmation('')
+        setEditOpen(false)
+        if (status !== 'running') setLiveOpen(false)
+      }, [status])
       const [guidance, setGuidance] = useState('')
       const [guidanceImages, setGuidanceImages] = useState([])
       const [guidanceError, setGuidanceError] = useState('')
@@ -3099,13 +3165,13 @@
       const now = useTick(running)
       const meta = STATUS_META[status] ?? STATUS_META.idle
       const id = bug.id !== '' ? `#${bug.id}` : t('bug.noId')
-      const hasChanges = (Array.isArray(fix.files) && fix.files.length > 0) || fix.commitSha !== ''
       const canStart = STARTABLE.has(status) && !busy
       const canEditDefect = (status === 'idle' || status === 'stopped' || status === 'failed') && !busy
-      const canApply = (status === 'done' || status === 'pending') && fix.commitSha !== '' && !busy
+      const canApply = (status === 'done' || status === 'pending') && (fix.commitSha || fix.worktree) && !busy
       const canRetry = (status === 'question' || status === 'failed' || status === 'stopped' || status === 'done' || status === 'pending' || status === 'resolved'
         || (status === 'merged' && integrationActive !== true)) && !busy
-      const canDiscard = (status === 'done' || status === 'question' || status === 'failed' || status === 'stopped' || status === 'pending') && !busy
+      const canDiscard = !busy && (['done', 'question', 'failed', 'stopped', 'pending'].includes(status)
+        || (STARTABLE.has(status) && fix.hasDiscardedConversation))
       const canMarkFixed = (status === 'idle' || status === 'stopped' || status === 'failed' || status === 'question') && !busy
       const canDelete = !queued && !running && status !== 'applied' && status !== 'conflict' && !busy
       const canWithdraw = status === 'applied' && integrationActive === true && !busy
@@ -3141,6 +3207,7 @@
             h('span', { className: 'bf-collapse-icon', 'aria-hidden': 'true' }, '▸'),
             h('span', { className: 'bf-bug-id', title: bug.key }, id),
             h(StatusBadge, { status, t }),
+            fix.appliedCommitSha && h('code', { title: fix.appliedCommitSha }, fix.baseBranch + ' · ' + fix.appliedCommitSha.slice(0, 8)),
             replyButton,
             h('span', { id: headingId, className: 'bf-bug-title--compact', title: bug.title }, bug.title),
           ),
@@ -3184,12 +3251,12 @@
               onClick: () => setLiveOpen(value => !value),
               ariaLabel: `${liveOpen ? t('action.hideLiveView') : t('action.liveView')} ${id}`,
             }, liveOpen ? t('action.hideLiveView') : t('action.liveView')),
-            running && h(Button, {
+            (running || queued) && h(Button, {
               variant: 'danger',
-              disabled: busy,
+              disabled: busy || stopping,
               onClick: () => onStopOne(bug),
-              ariaLabel: `${t('action.stop')} ${id}`,
-            }, t('action.stop')),
+              ariaLabel: `${t(stopping ? 'action.stopping' : 'action.stop')} ${id}`,
+            }, t(stopping ? 'action.stopping' : 'action.stop')),
             canStart && h(Button, {
               variant: 'soft',
               disabled: !ready || busy,
@@ -3214,75 +3281,80 @@
             }, t('action.editDesc')),
             canApply && h(Button, {
               onClick: () => onMerge(bug),
-              title: settings.autoApply ? t('action.mergeHint') : t('action.applyToBranchHint'),
-              ariaLabel: `${settings.autoApply ? t('action.merge') : t('action.applyToBranch')} ${id}`,
-            }, settings.autoApply ? t('action.merge') : t('action.applyToBranch')),
+              disabled: !ready,
+              title: t('action.mergeHint'),
+              ariaLabel: `${t('action.merge')} ${id}`,
+            }, t('action.merge')),
             canRetry && !confirmRetry && h(Button, {
               variant: 'ghost',
-              onClick: () => setConfirmRetry(true),
+              onClick: () => setConfirmation('retry'),
               ariaLabel: `${t('action.retry')} ${id}`,
             }, t('action.retry')),
             canRetry && confirmRetry && h(Button, {
               variant: 'danger',
               onClick: () => {
-                setConfirmRetry(false)
+                setConfirmation('')
                 onRetry(bug)
               },
-              title: hasChanges ? t('action.retryHintChanges') : undefined,
+              title: t('action.retryHintChanges'),
             }, t('action.retryConfirm')),
-            canRetry && confirmRetry && h(Button, { variant: 'ghost', onClick: () => setConfirmRetry(false) }, t('action.retryCancel')),
+            canRetry && confirmRetry && h(Button, { variant: 'ghost', onClick: () => setConfirmation('') }, t('action.retryCancel')),
             canDiscard && !confirmDiscard && h(Button, {
               variant: 'ghost',
-              onClick: () => setConfirmDiscard(true),
+              onClick: () => setConfirmation('discard'),
               ariaLabel: `${t('action.discard')} ${id}`,
             }, t('action.discard')),
             canDiscard && confirmDiscard && h(Button, {
               variant: 'danger',
               onClick: () => {
-                setConfirmDiscard(false)
+                setConfirmation('')
                 onDiscard(bug)
               },
+              title: t('action.retryHintChanges'),
             }, t('action.confirmDiscard')),
-            canDiscard && confirmDiscard && h(Button, { variant: 'ghost', onClick: () => setConfirmDiscard(false) }, t('action.cancelDiscard')),
+            canDiscard && confirmDiscard && h(Button, { variant: 'ghost', onClick: () => setConfirmation('') }, t('action.cancelDiscard')),
             canMarkFixed && h(Button, {
               variant: 'ghost',
               onClick: () => onMarkFixed(bug),
-              title: fix.worktree ? '提交工作区改动（跳过 bin 下 dll 等产物）并 cherry-pick 到项目当前分支（不推送）' : undefined,
+              title: fix.worktree ? t('action.mergeHint') : undefined,
               ariaLabel: `${t('action.markFixed')} ${id}`,
             }, t('action.markFixed')),
             canDelete && !confirmDelete && h(Button, {
               variant: 'ghost',
-              onClick: () => setConfirmDelete(true),
+              onClick: () => setConfirmation('delete'),
               ariaLabel: `${t('action.delete')} ${id}`,
             }, t('action.delete')),
             canDelete && confirmDelete && h(Button, {
               variant: 'danger',
               onClick: () => {
-                setConfirmDelete(false)
+                setConfirmation('')
                 onDelete(bug)
               },
             }, t('action.confirmDelete')),
-            canDelete && confirmDelete && h(Button, { variant: 'ghost', onClick: () => setConfirmDelete(false) }, t('action.cancelDelete')),
+            canDelete && confirmDelete && h(Button, { variant: 'ghost', onClick: () => setConfirmation('') }, t('action.cancelDelete')),
             canWithdraw && !confirmWithdraw && h(Button, {
               variant: 'ghost',
               title: t('action.withdrawHint'),
-              onClick: () => setConfirmWithdraw(true),
+              onClick: () => setConfirmation('withdraw'),
               ariaLabel: `${t('action.withdraw')} ${id}`,
             }, t('action.withdraw')),
             canWithdraw && confirmWithdraw && h(Button, {
               variant: 'danger',
               onClick: () => {
-                setConfirmWithdraw(false)
+                setConfirmation('')
                 onWithdraw(bug)
               },
             }, t('action.withdrawConfirm')),
-            canWithdraw && confirmWithdraw && h(Button, { variant: 'ghost', onClick: () => setConfirmWithdraw(false) }, t('action.withdrawCancel')),
+            canWithdraw && confirmWithdraw && h(Button, { variant: 'ghost', onClick: () => setConfirmation('') }, t('action.withdrawCancel')),
           ),
         ),
+        (confirmRetry || confirmDiscard || confirmWithdraw) && h('div', { className: 'bf-banner bf-banner--warn', role: 'alert' },
+          t(confirmWithdraw ? 'action.withdrawHint' : 'action.retryHintChanges')),
         h('h3', { id: headingId, className: 'bf-bug-title', title: bug.title }, bug.title),
         (bug.registeredAt !== '' || fix.baseBranch !== '') && h('div', { className: 'bf-bug-meta' },
           bug.registeredAt !== '' && h('span', null, `${t('bug.registeredAt')} ${bug.registeredAt}`),
           fix.baseBranch !== '' && h('span', null, `${t('bug.baseBranch')} ${fix.baseBranch}`),
+          fix.appliedCommitSha && h('code', { title: fix.appliedCommitSha }, fix.appliedCommitSha.slice(0, 8)),
         ),
         (fix.cause || fix.change || fix.summary !== '') && h('div', { className: 'bf-bug-summary' },
           (fix.cause || fix.change)
@@ -3525,6 +3597,24 @@
       )
     }
 
+    function ApplyProgress({ label }) {
+      const dialog = useRef(null)
+      useEffect(() => {
+        const element = dialog.current
+        if (label && !element.open) element.showModal()
+        if (!label && element.open) element.close()
+      }, [label])
+
+      return h('dialog', {
+        ref: dialog,
+        className: 'bf-apply-dialog bf-loading-card',
+        'aria-label': label,
+        onCancel: event => event.preventDefault(),
+      },
+      h('span', { className: 'bf-loading-spinner', 'aria-hidden': true }),
+      h('span', { role: 'status' }, label))
+    }
+
     /**
      * Build the conversation View component.
      * @param {(key: string) => string} t - bound translator.
@@ -3539,7 +3629,7 @@
        */
       return function BugFixView({ sessionId, useSessions, initialProjects, onSwitchProject }) {
         const cwd = useSessions(sessions => sessions.byId[sessionId]?.cwd)
-        const { snap, busy, notice, actionError, call, importFile, importSkillFile, load, setActionError, setNotice } = useBugfix(sessionId, cwd, t)
+        const { snap, busy, applyProgress, notice, actionError, call, postAction, importFile, importSkillFile, load, setActionError, setNotice } = useBugfix(sessionId, cwd, t)
         const [statusFilter, setStatusFilter] = useState('all')
         const [conversationId, setConversationId] = useState(null)
         const [query, setQuery] = useState('')
@@ -3773,6 +3863,9 @@
 
         const bugs = data?.bugs ?? []
         const chatBug = conversationId && bugs.find(bug => bug.conversationId === conversationId)
+        useEffect(() => {
+          if (conversationId && data && !chatBug) setConversationId(null)
+        }, [conversationId, chatBug, data])
         const filtered = useMemo(() => {
           const needle = query.trim().toLowerCase()
           return bugs.filter(bug => {
@@ -3802,7 +3895,7 @@
         const filtersActive = query.trim() !== '' || statusFilter !== 'all'
         const idleVisible = filtered.filter(bug => bug.fix.status === 'idle')
         const idleAll = bugs.filter(bug => bug.fix.status === 'idle')
-        const applyableCount = batch.activeKeys?.length ? 0 : bugs.filter(bug => (bug.fix.status === 'done' || bug.fix.status === 'pending') && bug.fix.commitSha !== '').length
+        const applyableCount = batch.activeKeys?.length ? 0 : bugs.filter(bug => (bug.fix.status === 'done' || bug.fix.status === 'pending') && (bug.fix.commitSha || bug.fix.worktree)).length
 
         // One batch-finished summary when the Host flips the flag.
         useEffect(() => {
@@ -3843,7 +3936,7 @@
         }, [call, t])
 
         const onRetry = useCallback(bug => {
-          void call(API.retry, { key: bug.key }, t('notice.retried'))
+          void call(API.retry, { key: bug.key, conversationId: bug.conversationId }, t('notice.retried'))
         }, [call, t])
 
         const onContinue = useCallback(async (bug, guidance, imagesOrSetError, maybeSetError, maybeOnSuccess) => {
@@ -3872,19 +3965,22 @@
         const onMerge = useCallback(async bug => {
           const id = bug.id !== '' ? `#${bug.id}` : bug.key
           const response = await call(API.merge, { key: bug.key })
-          if (response !== undefined && response.merge === null) setNotice(text(t, 'notice.merged', { id }))
+          const fix = response?.state?.bugs.find(item => item.key === bug.key)?.fix
+          if (fix?.status === 'merged') setNotice(text(t, 'notice.merged', { id, branch: fix.baseBranch }))
         }, [call, setNotice, t])
 
         const onDiscard = useCallback(async bug => {
           const id = bug.id !== '' ? `#${bug.id}` : bug.key
-          const response = await call(API.discard, { key: bug.key })
+          const response = await call(API.discard, { key: bug.key, conversationId: bug.conversationId })
           if (response !== undefined) setNotice(text(t, 'notice.discarded', { id }))
         }, [call, setNotice, t])
 
         const onMarkFixed = useCallback(async bug => {
           const id = bug.id !== '' ? `#${bug.id}` : bug.key
           const response = await call(API.markFixed, { key: bug.key })
-          if (response !== undefined) setNotice(text(t, 'notice.markedFixed', { id }))
+          const fix = response?.state?.bugs.find(item => item.key === bug.key)?.fix
+          if (fix?.status === 'merged') setNotice(text(t, 'notice.merged', { id, branch: fix.baseBranch }))
+          if (fix?.status === 'resolved') setNotice(text(t, 'notice.markedFixed', { id }))
         }, [call, setNotice, t])
 
         const onDelete = useCallback(async bug => {
@@ -3901,7 +3997,7 @@
 
         const onWithdraw = useCallback(async bug => {
           const id = bug.id !== '' ? `#${bug.id}` : bug.key
-          const response = await call(API.withdraw, { key: bug.key })
+          const response = await call(API.withdraw, { key: bug.key, conversationId: bug.conversationId })
           if (response !== undefined) setNotice(text(t, 'notice.withdrawn', { id }))
         }, [call, setNotice, t])
 
@@ -3959,21 +4055,13 @@
           return true
         }, [call, setActionError, setNotice, t])
 
-        const onContinueMerge = useCallback(async () => {
-          const response = await call(API.mergeContinue, {})
-          if (response !== undefined) {
-            setNotice(t('notice.continued'))
-            void load()
-          }
-        }, [call, load, setNotice, t])
+        const onContinueMerge = useCallback(() => {
+          void call(API.mergeContinue, {}, t('notice.continued'))
+        }, [call, t])
 
-        const onAbortMerge = useCallback(async () => {
-          const response = await call(API.mergeAbort, {})
-          if (response !== undefined) {
-            setNotice(t('notice.aborted'))
-            void load()
-          }
-        }, [call, load, setNotice, t])
+        const onAbortMerge = useCallback(() => {
+          void call(API.mergeAbort, {}, t('notice.aborted'))
+        }, [call, t])
 
         const onAiResolveMerge = useCallback(async (guidance = '') => {
           setResolvingAi(true)
@@ -3982,12 +4070,11 @@
             if (response !== undefined) {
               if (response.resolved === true) setNotice(response.message || t('notice.continued'))
               else if (typeof response.message === 'string' && response.message !== '') setActionError(response.message)
-              await load()
             }
           } finally {
             setResolvingAi(false)
           }
-        }, [call, load, setActionError, setNotice, t])
+        }, [call, setActionError, setNotice, t])
 
         const onApplyAll = useCallback(async () => {
           const response = await call(API.applyAll, {})
@@ -4155,7 +4242,7 @@
               ),
               integrationActive && resetIntegrationConfirm && h('div', { className: 'bf-muted bf-integration-hint' }, t('integration.resetHint')),
             )
-            : h('div', { className: 'bf-muted bf-integration-hint' }, settings.autoApply ? '各任务在独立工作区修改代码，修复成功后自动提交到当前分支，不推送。' : t('integration.none')),
+            : h('div', { className: 'bf-muted bf-integration-hint' }, settings.autoApply ? t('settings.autoApplyHint') : t('integration.none')),
           Array.isArray(data?.cleanupWarnings) && data.cleanupWarnings.length > 0 && h('div', { className: 'bf-banner bf-banner--warn', role: 'alert', style: { flexDirection: 'column', alignItems: 'stretch', gap: '6px' } },
             h('div', { className: 'bf-row bf-row--between' },
               h('strong', null, t('cleanup.title')),
@@ -4187,7 +4274,7 @@
               applyableCount > 0 && merge === null && batch.running !== true && !batch.activeKeys?.length && (counts.preparing ?? 0) + (counts.running ?? 0) === 0 && h(Button, {
                 disabled: busy || !ready,
                 onClick: onApplyAll,
-                title: t('action.applyToBranchHint'),
+                title: t('action.mergeHint'),
               }, text(t, 'action.applyAll', { count: applyableCount })),
               bugs.length > 0 && !clearConfirm && h(Button, {
                 variant: 'ghost',
@@ -4291,8 +4378,9 @@
         } else {
           body = h('div', { className: 'bf-scroll' }, h('div', { className: 'bf-list' },
             filtered.map(bug => h(BugBlock, {
-              key: bug.key,
+              key: bug.conversationId,
               queued: batch.queuedKeys?.includes(bug.key),
+              stopping: batch.stoppingKeys?.includes(bug.key),
               onConversation: async id => {
                 if (bug.conversationAccess == null) {
                   const result = await call(API.conversationAccess, { key: bug.key, conversationId: id })
@@ -4303,7 +4391,7 @@
               showReply: !chatBug && (bug.fix.status === 'question' || batch.approvalKeys?.includes(bug.key)),
               bug,
               t,
-              busy,
+              busy: busy || (batch.activeKeys?.includes(bug.key) && !['preparing', 'running'].includes(bug.fix.status)),
               ready,
               settings,
               integrationActive,
@@ -4394,7 +4482,8 @@
             ),
           ),
           notice !== '' && h('div', { className: 'bf-toast', role: 'status', 'aria-live': 'polite' }, notice),
-          chatBug && h(ConversationPage, { key: conversationId, bug: chatBug, settings, sessionId, cwd, t, load, call,
+          h(ApplyProgress, { label: applyProgress ? t(applyProgress) : '' }),
+          chatBug && h(ConversationPage, { key: conversationId, bug: chatBug, settings, ready, sessionId, cwd, t, load, call, postAction,
             onBack: () => setConversationId(null) }))
       }
     }
@@ -4941,7 +5030,18 @@
     async function mount(){
       const res = await fetch('project')
       if (!res.ok) throw Error('工作台已关闭，请重新打开。')
-      const {cwd,id,layout,projects} = await res.json()
+      const {cwd,id,layout,projects,apiVersion} = await res.json()
+      outdatedWorker = Boolean(cwd) && !(apiVersion >= 11)
+      // Existing web tabs can still point to a worker started before installation.
+      // Reopen only the bound project. A busy worker keeps its URL and can still be stopped.
+      if (web && outdatedWorker) {
+        const opened = await fetch('/open', { method: 'POST', body: cwd })
+        const project = await opened.json()
+        if (opened.ok && project.href && project.href !== location.pathname) {
+          location.replace(project.href)
+          return
+        }
+      }
       defaultProjectId = activeProjectId = id || ''
       if (cwd) document.title = cwd.split(/[\\/]/).pop() + ' · ' + t('page.title')
       preferredLayout=layout==='stack'?'stack':'side'

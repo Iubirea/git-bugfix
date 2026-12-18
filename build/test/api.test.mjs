@@ -117,7 +117,7 @@ test('CLI 不可用后通过 Responses API 检索、只读问答和精确修改�
 
 test('CLI 和 API 都失败时，弹窗接口只记录一次可操作的错误，不回传密钥或 HTTP 原文', async t => {
   const { home, cwd } = await fixture(t)
-  const { url } = await serve(cwd)
+  const { url } = await serve(cwd, undefined, { globalConfigDir: path.join(cwd, '.git', 'api-settings') })
   const request = globalThis.fetch
   t.after(async () => { await request(url + 'shutdown', { method: 'POST' }); await delay(100) })
   const api = async (route, payload) => (await request(url + 'api/git-bugfix/' + route,

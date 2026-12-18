@@ -7,9 +7,17 @@ import { resolvePluginPath } from './paths.js'
 // One append queue per defect also preserves order when several CLI events arrive together.
 const pending = new Map()
 
-async function logPath(root, bug) {
-  if (!/^[a-f0-9-]{36}$/.test(bug.conversationId)) throw Error('对话标识无效')
-  return resolvePluginPath(root, path.join(root, '.codex-git-bugfix', 'conversations', bug.conversationId + '.jsonl'), 'conversations')
+async function logPath(root, conversationId) {
+  if (!/^[a-f0-9-]{36}$/.test(conversationId)) throw Error('对话标识无效')
+  return resolvePluginPath(root, path.join(root, '.codex-git-bugfix', 'conversations', conversationId + '.jsonl'), 'conversations')
+}
+
+export async function hasConversationLog(root, conversationId) {
+  const file = await logPath(root, conversationId)
+  return stat(file).then(info => info.size > 0, error => {
+    if (error.code === 'ENOENT') return false
+    throw error
+  })
 }
 
 function legacyMessages(fix) {
@@ -114,17 +122,18 @@ export function displayMessages(messages, options = {}) {
 }
 
 export async function readConversation(root, bug, cursor = '') {
-  await pending.get(bug.conversationId)
-  const file = await logPath(root, bug)
+  const id = bug.conversationId
+  await pending.get(id)
+  const file = await logPath(root, id)
   const size = await stat(file).then(info => info.size, error => {
     if (error.code === 'ENOENT') return 0
     throw error
   })
-  const version = bug.conversationId + '-' + size
+  const version = id + '-' + size
   if (version === cursor) return { version }
   if (!size) return { version, messages: legacyMessages(bug.fix) }
   // A cursor is valid only for this defect. Never resend long prompts on each tool event.
-  const prefix = bug.conversationId + '-'
+  const prefix = id + '-'
   const offset = cursor?.startsWith(prefix) ? Number(cursor.slice(prefix.length)) : 0
   const start = Number.isSafeInteger(offset) && offset > 0 && offset < size ? offset : 0
   let data = ''
@@ -152,7 +161,7 @@ export function appendMessage(root, bug, role, text, source, meta) {
   // Capture the old guidance before continueFix adds the new user message.
   const legacy = legacyMessages(bug.fix)
   const write = (pending.get(id) ?? Promise.resolve()).then(async () => {
-    const file = await logPath(root, bug)
+    const file = await logPath(root, id)
     await mkdir(path.dirname(file), { recursive: true })
     const line = JSON.stringify(message) + '\n'
     try {
@@ -170,8 +179,9 @@ export function appendMessage(root, bug, role, text, source, meta) {
 }
 
 export async function removeConversation(root, bug) {
-  await pending.get(bug.conversationId)
-  await rm(await logPath(root, bug), { force: true })
+  const id = bug.conversationId
+  await pending.get(id)
+  await rm(await logPath(root, id), { force: true })
 }
 
 // Keep recent public context available after restarts and API fallback.

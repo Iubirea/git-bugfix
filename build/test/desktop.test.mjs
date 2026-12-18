@@ -136,7 +136,7 @@ test('使用全部技能传递项目与全局目录，重启后保留组合',asy
   const s=await serve(repo.root,spec=>{
     if(!spec.outputSchema.properties.brief)seen=spec.prompt[0].text
     return {result:Promise.resolve({structured:spec.outputSchema.properties.brief?{brief:'测试'}:{status:'needs_confirmation',detail:'补充'}}),dispose:async()=>{}}
-  })
+  },{globalConfigDir:path.join(repo.root,'.git','desktop-settings')})
   url=s.url
  }
  const api=async(name,body)=>{
@@ -206,4 +206,198 @@ test('列表修复创建持久客户端会话，命名失败不影响受限修�
  assert.equal(result.structured.options.ephemeral,false)
  assert.equal(result.structured.options.sandbox,'workspace-write')
  assert.equal(result.structured.options.approvalPolicy,'never')
+})
+
+test('点击修复、继续修复、重新修复立即返回 preparing 状态以触发界面刷新和轮询',async()=>{
+ const repo=await makeTempRepo()
+ const globalConfigDir=await makeTempRepo()
+ let url
+ const api=async(name,body)=>{
+  const res=await fetch(url+'api/git-bugfix/'+name,body?{method:'POST',body:JSON.stringify(body)}:{})
+  const data=await res.json()
+  assert.equal(res.status,200,data.error)
+  return data.state
+ }
+ const waitForStatus=async(key,expected)=>{
+  for(let i=0;i<40;i++){
+   const state=await api('state')
+   const bug=state.bugs.find(item=>item.key===key)
+   if(bug?.fix.status===expected&&!state.batch.activeKeys.includes(key))return state
+   await new Promise(r=>setTimeout(r,150))
+  }
+  throw new Error('timeout waiting for status '+expected)
+ }
+ try{
+  const s=await serve(repo.root,spec=>({
+   result:Promise.resolve({structured:spec.outputSchema.properties.brief?{brief:'测试'}:{status:'needs_confirmation',detail:'请补充复现步骤'}}),
+   dispose:async()=>{},
+  }),{globalConfigDir:globalConfigDir.root})
+  url=s.url
+  const initial=await api('state')
+  await api('settings',{baseBranch:initial.repo.branch})
+  const imported=await api('import-text',{content:'点击修复后状态未刷新回归测试'})
+  const key=imported.bugs[0].key
+
+  const fixedState=await api('fix',{key})
+  assert.equal(fixedState.bugs[0].fix.status,'preparing')
+  assert.equal(fixedState.counts.preparing,1)
+  assert.ok(fixedState.batch.activeKeys.includes(key))
+  await waitForStatus(key,'question')
+
+  const continuedState=await api('continue',{key,guidance:'补充复现步骤'})
+  assert.equal(continuedState.bugs[0].fix.status,'preparing')
+  assert.equal(continuedState.counts.preparing,1)
+  await waitForStatus(key,'question')
+
+  const retriedState=await api('retry',{key})
+  assert.equal(retriedState.bugs[0].fix.status,'preparing')
+  assert.equal(retriedState.counts.preparing,1)
+  assert.notEqual(retriedState.bugs[0].conversationId,imported.bugs[0].conversationId)
+  assert.ok(retriedState.batch.activeKeys.includes(key))
+  await waitForStatus(key,'question')
+  const discarded=await api('discard',{key})
+  assert.equal(discarded.counts.idle,1)
+  assert.notEqual(discarded.bugs[0].conversationId,retriedState.bugs[0].conversationId)
+  await api('fix',{key})
+  const stopping=await api('stop',{key})
+  assert.ok(stopping.batch.stoppingKeys.includes(key) || stopping.counts.stopped===1)
+  const stopped=await waitForStatus(key,'stopped')
+  assert.equal(stopped.counts.stopped,1)
+  const resolved=await api('mark-fixed',{key})
+  assert.equal(resolved.counts.resolved,1)
+  assert.equal((await api('delete',{key})).bugs.length,0)
+ }finally{
+  if(url){await fetch(url+'shutdown',{method:'POST'});await new Promise(r=>setTimeout(r,200))}
+  await globalConfigDir.dispose()
+  await repo.dispose()
+ }
+})
+
+test('卡片操作无需刷新，取消保留原会话，应用失败刷新待应用状态，成功显示基线 SHA', { skip: process.platform !== 'win32' }, async () => {
+  const { chromium } = await import('playwright-core')
+  const repo = await makeTempRepo()
+  let session, browser, emit
+  try {
+    session = await serve(repo.root, spec => ({
+      dispose: async () => {},
+      result: (async () => {
+        if (spec.outputSchema.properties.brief) return { structured: { brief: '示例' } }
+        if (emit) {
+          emit = spec.onMessage
+          emit('assistant', '正在核对报表入口')
+          for (const id of ['1', '2', '3']) {
+            emit('tool', 'git status ' + id, id, { kind: 'command' })
+            emit('tool-end', '', id, { status: 'completed' })
+          }
+          return new Promise(resolve => spec.signal.addEventListener('abort', () => resolve({ stopReason: 'aborted' })))
+        }
+        emit = spec.onMessage
+        await writeFile(path.join(spec.cwd, 'card.txt'), spec.conversation.id)
+        return { structured: { status: 'fixed', summary: '修复卡片', detail: '旧的对话回复' } }
+      })(),
+    }), { globalConfigDir: path.join(repo.root, '.git', 'ui-settings') })
+    const api = async (name, body) => {
+      const response = await fetch(session.url + 'api/git-bugfix/' + name,
+        body ? { method: 'POST', body: JSON.stringify(body) } : {})
+      const data = await response.json()
+      assert.equal(data.ok, true, data.error)
+      return data.state
+    }
+    await api('settings', { baseBranch: 'main', autoApply: false })
+    const [bug] = (await api('import-text', { title: '卡片刷新' })).bugs
+    browser = await chromium.launch({ channel: 'msedge', headless: true })
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } })
+    const errors = []
+    page.on('pageerror', error => errors.push(error.message))
+    await page.route('**/api/git-bugfix/models', route => route.fulfill({ json: { ok: true, models: [] } }))
+    await page.goto(session.url)
+    const card = page.locator('.bf-bug')
+    const click = label => card.locator('.bf-bug-actions').getByText(label, { exact: true }).click()
+    const status = label => card.locator('.bf-badge').getByText(label, { exact: true }).waitFor()
+    const applyWithProgress = async (routeName, label, clickApply) => {
+      let resume
+      const hold = new Promise(resolve => { resume = resolve })
+      await page.route(`**/api/git-bugfix/${routeName}`, async route => {
+        await hold
+        await route.continue()
+      }, { times: 1 })
+      const modal = page.getByRole('dialog', { name: label })
+      try {
+        await clickApply()
+        assert.equal(await modal.getByRole('status').textContent(), label)
+        const spinner = modal.locator('.bf-loading-spinner')
+        await spinner.waitFor()
+        assert.equal(await spinner.evaluate(element => getComputedStyle(element).animationName), 'bf-spin')
+        assert.equal(await modal.evaluate(dialog => dialog.matches(':modal')), true)
+        assert.equal(await modal.evaluate(dialog => getComputedStyle(dialog, '::backdrop').backgroundColor), 'rgba(226, 232, 240, 0.58)')
+        const bounds = await modal.boundingBox()
+        assert.ok(bounds && Math.abs(bounds.y - (page.viewportSize().height - bounds.height) / 2) < 2)
+        assert.ok(bounds.height < 64)
+        await page.keyboard.press('Escape')
+        assert.equal(await modal.isVisible(), true)
+      } finally {
+        resume()
+      }
+      await modal.waitFor({ state: 'hidden' })
+    }
+    await click('修复')
+    await page.locator('.bf-count--running').waitFor()
+    await status('修复完成')
+    await click('重新修复')
+    await card.getByText(/清空对话详情/).waitFor()
+    await click('取消')
+    assert.equal((await api('state')).bugs[0].conversationId, bug.conversationId)
+    await click('对话详情')
+    await page.getByRole('log').getByText(/旧的对话回复/).first().waitFor()
+    await page.getByText('返回缺陷列表').click()
+    await writeFile(path.join(repo.root, 'README.md'), '未提交')
+    await applyWithProgress('merge', '正在应用到基线分支…', () => click('应用到基线分支'))
+    await status('待应用')
+    await page.locator('.bf-count--pending').waitFor()
+    await writeFile(path.join(repo.root, 'README.md'), '# fixture\n')
+    await applyWithProgress('apply-all', '正在批量应用到基线分支…', () =>
+      page.getByRole('button', { name: '全部应用到基线分支 (1)', exact: true }).click())
+    await status('已本地提交')
+    const merged = (await api('state')).bugs[0].fix
+    await card.getByText('main · ' + merged.appliedCommitSha.slice(0, 8)).waitFor()
+    await card.locator('.bf-bug-toggle').click()
+    await click('重新修复')
+    await click('确认重新修复')
+    await page.locator('.bf-count--running').waitFor()
+    await click('对话详情')
+    const log = page.getByRole('log')
+    await log.getByText(/正在核对报表入口/).waitFor()
+    await page.getByText('返回缺陷列表').click()
+    await click('停止修复')
+    await status('已停止')
+    await click('对话详情')
+    await log.getByText(/修复已被停止/).first().waitFor()
+    const stopped = (await api('state')).bugs[0]
+    const history = async (conversationId, cursor = '') => {
+      const query = new URLSearchParams({ key: bug.key, conversationId, cursor })
+      return (await fetch(session.url + 'api/git-bugfix/conversation?' + query)).json()
+    }
+    const previous = await history(stopped.conversationId)
+    assert.equal(previous.messages.filter(item => item.role === 'step').length, 3)
+    await page.getByText('返回缺陷列表').click()
+    await click('丢弃修复')
+    await click('确认丢弃')
+    await status('待修复')
+    await click('对话详情')
+    await page.getByText(/告诉 AI 要修改什么/).waitFor()
+    emit('assistant', '迟到的旧回复')
+    const current = (await api('state')).bugs[0]
+    assert.notEqual(current.conversationId, stopped.conversationId)
+    assert.equal((await history(stopped.conversationId)).code, 'unknown-bug')
+    assert.deepEqual((await history(current.conversationId, previous.version)).messages, [])
+    assert.doesNotMatch(await log.innerText(), /旧的对话回复|缺陷已变更|报表入口|修复已被停止|命令|迟到/)
+    await page.reload()
+    await click('对话详情')
+    await log.getByText(/告诉 AI 要修改什么/).waitFor()
+    assert.deepEqual(errors, [])
+  } finally {
+    await browser?.close()
+    if (session) await fetch(session.url + 'shutdown', { method: 'POST' })
+    await repo.dispose()
+  }
 })

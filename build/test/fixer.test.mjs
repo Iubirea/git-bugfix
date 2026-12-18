@@ -4,8 +4,13 @@
 
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import path from 'node:path'
+import { existsSync } from 'node:fs'
+import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises'
+import { makeTempRepo, runCommand, stubContext } from './helpers.mjs'
+import { RepoStore } from '../../desktop/plugins/git-bugfix/skills/bugfix/scripts/lib/state.js'
 
-import { buildFixPrompt, interpretResult, looksLikeNonFatalBuildIssue, looksLikePermissionIssue, verificationVerdict } from '../../desktop/plugins/git-bugfix/skills/bugfix/scripts/lib/fixer.js'
+import { Fixer, buildFixPrompt, interpretResult, looksLikeNonFatalBuildIssue, looksLikePermissionIssue, verificationVerdict } from '../../desktop/plugins/git-bugfix/skills/bugfix/scripts/lib/fixer.js'
 
 test('对话命令按开头完整单词识别，引用按工作区路径读取', () => {
   assert.match(prompt({ guidance: '/init' }), /创建 AGENTS.md/)
@@ -132,4 +137,143 @@ test('文件占用与自动编译失败不归类为无法修复', () => {
   const text = prompt({ verify: true })
   assert.match(text, /文件占用.*不要报 `failed`/)
   assert.match(text, /仅限缺陷本身确实无法修复/)
+})
+
+async function pendingProject(t, fixer, baseBranch) {
+  const repo = await makeTempRepo()
+  t.after(repo.dispose)
+  const request = { cwd: repo.root, sessionId: 'desktop' }
+  const git = async (...args) => (await runCommand('git', args, repo.root)).stdout.trim()
+  await git('branch', baseBranch)
+  await fixer.updateSettings(request, { baseBranch, autoApply: false })
+  const record = await fixer.recordFor(request)
+  const add = async name => {
+    const bug = fixer.store.appendTextDefect(record, { title: name })
+    const worktree = path.join(repo.root, '.codex-git-bugfix', 'worktrees', name)
+    const branch = 'bugfix/' + name
+    await git('worktree', 'add', '-b', branch, worktree, baseBranch)
+    Object.assign(bug.fix, { status: 'done', baseSha: await git('rev-parse', baseBranch), worktree, branch, baseBranch })
+    await writeFile(path.join(worktree, name + '.txt'), name)
+    await mkdir(path.join(worktree, 'obj'))
+    await writeFile(path.join(worktree, 'obj', 'temp.cs'), 'generated')
+    await fixer.store.save(record)
+    return bug
+  }
+  return { git, request, add, record }
+}
+
+test('单条和全部应用读取各项目持久化基线，补交工作区编辑，清理任务和临时分支', async t => {
+  const ctx = stubContext()
+  const setup = new Fixer({ ctx, store: new RepoStore({ ctx }) })
+  const a = await pendingProject(t, setup, 'release/left')
+  const b = await pendingProject(t, setup, 'release/right')
+  const checkedOut = path.join(a.request.cwd, '.codex-git-bugfix', 'other')
+  await a.git('worktree', 'add', checkedOut, 'release/left')
+  const left = await a.add('one')
+  const right = await b.add('two')
+  await b.add('three')
+  await setup.commitWorktreeChanges(b.record, right)
+  await writeFile(path.join(right.fix.worktree, 'two.txt'), 'latest')
+  await setup.store.save(b.record)
+  const fixer = new Fixer({ ctx, store: new RepoStore({ ctx }) })
+  const [single, batch] = await Promise.all([fixer.merge(a.request, left.key), fixer.applyPending(b.request)])
+  assert.equal(single.state.counts.merged, 1)
+  assert.equal(batch.state.counts.merged, 2)
+  assert.equal(await a.git('show', 'release/left:one.txt'), 'one')
+  assert.equal(await a.git('-C', checkedOut, 'status', '--porcelain'), '')
+  assert.equal(await a.git('-C', checkedOut, 'rev-parse', 'HEAD'), single.state.bugs[0].fix.appliedCommitSha)
+  assert.equal(await b.git('show', 'release/right:two.txt'), 'latest')
+  assert.equal(await b.git('show', 'release/right:three.txt'), 'three')
+  for (const [project, result, branch] of [[a, single, 'release/left'], [b, batch, 'release/right']]) {
+    const { state } = result
+    assert.equal(state.integration, null)
+    assert.equal(state.settings.autoApply, false)
+    assert.equal(state.settings.baseBranch, branch)
+    assert.equal(state.bugs.at(-1).fix.appliedCommitSha, await project.git('rev-parse', branch))
+    assert.equal(await project.git('rev-list', '--count', 'main'), '1')
+    assert.equal(await project.git('branch', '--list', 'bugfix/*'), '')
+    assert.doesNotMatch(await project.git('worktree', 'list'), /pick-/)
+    assert.doesNotMatch(await project.git('ls-tree', '-r', '--name-only', branch), /obj/)
+    for (const { fix } of state.bugs) {
+      assert.equal(fix.branch, '')
+      assert.equal(fix.worktree, '')
+      assert.equal(fix.baseBranch, branch)
+      assert.ok(fix.appliedCommitSha && fix.commitSha && fix.mergedAt)
+    }
+  }
+})
+
+test('基线缺失或冲突时保留任务提交，主工作区不进入 cherry-pick', async t => {
+  const ctx = stubContext()
+  const fixer = new Fixer({ ctx, store: new RepoStore({ ctx }) })
+  const { git, add, request, record } = await pendingProject(t, fixer, 'gone')
+  const bug = await add('change')
+  await writeFile(path.join(bug.fix.worktree, 'README.md'), '任务修改')
+  await fixer.commitWorktreeChanges(record, bug)
+  const { commitSha, branch, worktree } = bug.fix
+  await git('branch', '-D', 'gone')
+  await assert.rejects(fixer.merge(request, bug.key), /设置.*基线分支/)
+  await fixer.updateSettings(request, { baseBranch: '' })
+  await assert.rejects(fixer.markFixed(request, bug.key), /设置.*基线分支/)
+  await fixer.updateSettings(request, { baseBranch: 'main' })
+  await writeFile(path.join(request.cwd, 'README.md'), '用户提交')
+  await git('-c', 'user.name=Test', '-c', 'user.email=test@localhost', 'commit', '-am', 'conflict')
+  const head = await git('rev-parse', 'HEAD')
+  await assert.rejects(fixer.merge(request, bug.key), /冲突文件.*README.md/)
+  const state = await fixer.getState(request)
+  assert.equal(state.counts.pending, 1)
+  assert.equal(state.bugs[0].fix.commitSha, commitSha)
+  assert.equal(await git('rev-parse', branch), commitSha)
+  assert.ok(existsSync(worktree))
+  assert.equal(await git('rev-parse', 'HEAD'), head)
+  assert.equal(await git('status', '--porcelain'), '')
+  assert.doesNotMatch(await git('worktree', 'list'), /pick-/)
+})
+
+test('标记为已修复可应用到含有无关本地文件的基线', async t => {
+  const ctx = stubContext()
+  const fixer = new Fixer({ ctx, store: new RepoStore({ ctx }) })
+  const { git, add, request } = await pendingProject(t, fixer, 'release')
+  await git('switch', 'release')
+  const bug = await add('change')
+  await mkdir(path.join(request.cwd, '.vs'))
+  await writeFile(path.join(request.cwd, '.vs', 'layout.json'), '{}')
+  await writeFile(path.join(request.cwd, 'AGENTS.md'), 'local guide')
+  const before = await git('status', '--porcelain', '-uall')
+
+  const state = await fixer.markFixed(request, bug.key)
+
+  assert.equal(state.bugs[0].fix.status, 'merged')
+  assert.equal(await git('show', 'release:change.txt'), 'change')
+  assert.equal(await git('status', '--porcelain', '-uall'), before)
+  assert.equal(await readFile(path.join(request.cwd, '.vs', 'layout.json'), 'utf8'), '{}')
+  assert.equal(await readFile(path.join(request.cwd, 'AGENTS.md'), 'utf8'), 'local guide')
+})
+
+test('应用到基线时保留有改动的跟踪文件和会被覆盖的本地文件', async t => {
+  const ctx = stubContext()
+  const fixer = new Fixer({ ctx, store: new RepoStore({ ctx }) })
+  const { git, add, request } = await pendingProject(t, fixer, 'release')
+  await git('switch', 'release')
+  const bug = await add('change')
+  const head = await git('rev-parse', 'HEAD')
+  const readme = path.join(request.cwd, 'README.md')
+  const local = path.join(request.cwd, 'change.txt')
+  const originalReadme = await readFile(readme)
+  await writeFile(readme, 'local edit')
+
+  await assert.rejects(fixer.merge(request, bug.key), /未提交.*README\.md/)
+  assert.equal(await readFile(readme, 'utf8'), 'local edit')
+  await writeFile(readme, originalReadme)
+  await writeFile(local, 'local file')
+  await assert.rejects(fixer.merge(request, bug.key), /untracked.*overwritten/s)
+  assert.equal(await readFile(local, 'utf8'), 'local file')
+
+  await appendFile(path.join(request.cwd, '.git', 'info', 'exclude'), '\n/change.txt\n')
+  await assert.rejects(fixer.merge(request, bug.key), /untracked.*overwritten/s)
+  assert.equal(await readFile(local, 'utf8'), 'local file')
+  assert.equal(await git('rev-parse', 'HEAD'), head)
+  const state = await fixer.getState(request)
+  assert.equal(state.bugs[0].fix.status, 'pending')
+  assert.ok(state.bugs[0].fix.commitSha)
 })

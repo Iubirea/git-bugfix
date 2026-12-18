@@ -10,7 +10,7 @@
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { normalizeEffort } from './reasoning.js'
-import { removeConversation } from './conversation.js'
+import { hasConversationLog, removeConversation } from './conversation.js'
 import path from 'node:path'
 import { removeAttachment } from './paths.js'
 
@@ -124,9 +124,9 @@ export function effectiveCommitTemplate(settings) {
   return configured === '' ? DEFAULT_COMMIT_TEMPLATE : configured
 }
 
-// Automatic tasks follow the project's checkout, never a previously saved branch.
+// The checkout may change independently of this project's configured base.
 export function taskBranch(record) {
-  return record.settings.autoApply ? record.branch : record.settings.baseBranch
+  return record.settings.baseBranch
 }
 
 /**
@@ -180,36 +180,41 @@ function initialFix(defect, access = null) {
     desktopThreadId: '',
     conversationAccess: access,
     contextUsage: null,
-    fix: {
-      status: 'idle',
-      cause: '',
-      change: '',
-      summary: '',
-      detail: '',
-      verification: '',
-      verificationVerdict: 'none',
-      files: [],
-      branch: '',
-      worktree: '',
-      baseBranch: '',
-      baseSha: '',
-      commitSha: '',
-      appliedCommitSha: '',
-      appliedWithoutCommit: false,
-      childSessionId: '',
-      childName: '',
-      error: '',
-      startedAt: 0,
-      endedAt: 0,
-      pausedAt: 0,
-      appliedAt: 0,
-      mergedAt: 0,
-      discardedAt: 0,
-      appliedBy: '',
-      attempt: 0,
-      guidance: [],
-      attachments: [],
-    },
+    fix: freshFix(),
+  }
+}
+
+export function freshFix({ attempt = 0, attachments = [] } = {}) {
+  return {
+    status: 'idle',
+    cause: '',
+    change: '',
+    summary: '',
+    detail: '',
+    verification: '',
+    verificationVerdict: 'none',
+    files: [],
+    checkoutBaseline: [],
+    branch: '',
+    worktree: '',
+    baseBranch: '',
+    baseSha: '',
+    commitSha: '',
+    appliedCommitSha: '',
+    appliedWithoutCommit: false,
+    childSessionId: '',
+    childName: '',
+    error: '',
+    startedAt: 0,
+    endedAt: 0,
+    pausedAt: 0,
+    appliedAt: 0,
+    mergedAt: 0,
+    discardedAt: 0,
+    appliedBy: '',
+    attempt,
+    guidance: [],
+    attachments,
   }
 }
 
@@ -321,6 +326,7 @@ function normalizeBug(stored, projectAccess) {
  * @returns {object} JSON-safe snapshot.
  */
 export function snapshot(record) {
+  const entries = new Map([...record.runtime.active, ...(record.runtime.waiters ?? [])])
   const counts = {
     idle: 0, preparing: 0, running: 0, question: 0, done: 0, applied: 0, merged: 0,
     resolved: 0, conflict: 0, pending: 0, failed: 0, stopped: 0, discarded: 0,
@@ -386,7 +392,8 @@ export function snapshot(record) {
     batch: {
       running: record.batch.running === true,
       aborted: record.batch.aborted === true,
-      activeKeys: [...record.runtime.active.keys()],
+      activeKeys: [...new Set([...entries.keys(), ...(record.runtime.updating ?? [])])],
+      stoppingKeys: [...entries].filter(([, entry]) => entry.stopping).map(([key]) => key),
       queuedKeys: [...record.runtime.queue],
       approvalKeys: [...record.runtime.active].filter(([, entry]) => entry.approvals?.size).map(([key]) => key),
       total: record.batch.total ?? 0,
@@ -484,6 +491,16 @@ export class RepoStore {
       ? stored.bugs.filter(bug => bug !== null && typeof bug === 'object' && typeof bug.key === 'string').map(bug => normalizeBug(bug, settings.chatAccess))
       : []
     for (const bug of bugs) {
+      // Old workers could return to idle without resetting the conversation.
+      // Offer the user a second confirmation, never erase history during load.
+      const fix = bug.fix
+      if (fix.discardedAt > 0 && (fix.status === 'idle' || fix.status === 'discarded')) {
+        if (bug.desktopThreadId || bug.contextUsage || fix.guidance.length || fix.detail ||
+          fix.attachments.some(item => item.path.replaceAll('\\', '/').startsWith(STATE_DIR + '/attachments/' + bug.conversationId + '/')) ||
+          await hasConversationLog(repo.root, bug.conversationId).catch(() => false)) {
+          fix.hasDiscardedConversation = true
+        }
+      }
       if (bug.fix.status === 'running' || bug.fix.status === 'preparing') {
         bug.fix.status = 'failed'
         bug.fix.error = '进程中断（工作台已重启或页面重新打开），可重新修复'

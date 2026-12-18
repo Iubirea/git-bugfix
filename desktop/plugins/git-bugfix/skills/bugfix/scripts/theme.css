@@ -375,9 +375,12 @@ dialog{width:min(96vw,1540px);max-width:96vw;height:90dvh;max-height:94dvh}
 .bf-project-remove:hover{background:#dce3ed;color:#19283d}
 .bf-project-remove:focus-visible{outline:2px solid #205aca;outline-offset:1px}
 .bf-main{position:relative;flex:1 1 auto;min-width:0;min-height:0;display:flex;flex-direction:column;background:#f3f6fa}
-.bf-loading-overlay{position:absolute;inset:0;z-index:20;display:flex;align-items:center;justify-content:center;background:rgba(226,232,240,.58);backdrop-filter:blur(1.5px)}
+.bf-loading-overlay{position:absolute;inset:0;z-index:20;display:flex;align-items:center;justify-content:center}
+.bf-loading-overlay,.bf-apply-dialog::backdrop{background:rgba(226,232,240,.58);backdrop-filter:blur(1.5px)}
 .bf-loading-card{display:inline-flex;align-items:center;gap:10px;padding:10px 18px;border-radius:10px;background:#fff;border:1px solid #dbe3ed;box-shadow:0 8px 24px rgba(15,23,42,.12);font-size:13.5px;font-weight:500;color:#19283d}
 .bf-loading-spinner{width:15px;height:15px;border-radius:50%;border:2px solid #cbd5e1;border-top-color:#205aca;animation:bf-spin .75s linear infinite}
+.bf-apply-dialog{width:max-content;max-width:calc(100vw - 32px);height:fit-content}
+.bf-apply-dialog:not([open]){display:none}
 @keyframes bf-spin{to{transform:rotate(360deg)}}
 @media(prefers-reduced-motion:reduce){.bf-loading-spinner{animation:none}}
 .bf-subhead{display:flex;flex-direction:column;gap:8px;padding:10px 24px;background:#fff;border-bottom:1px solid #e3e8f0;flex-shrink:0}

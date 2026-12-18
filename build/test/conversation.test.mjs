@@ -274,17 +274,17 @@ test('两个对话并发写入独立 worktree，串行提交到本地基线，�
   for (const bug of [a, b]) {
     assert.equal(bug.fix.status, 'merged', bug.fix.error)
     assert.ok(bug.fix.appliedCommitSha)
-    assert.notEqual(bug.fix.worktree, root)
+    assert.equal(bug.fix.worktree, '')
+    assert.equal(bug.fix.branch, '')
   }
-  assert.notEqual(a.fix.worktree, b.fix.worktree)
-  assert.notEqual(a.fix.branch, b.fix.branch)
+  assert.notEqual(turns[0].cwd, turns[1].cwd)
   assert.notEqual(turns[0].conversation.id, turns[1].conversation.id)
-  await assert.rejects(readFile(path.join(a.fix.worktree, 'B.txt')), /ENOENT/)
-  await assert.rejects(readFile(path.join(b.fix.worktree, 'A.txt')), /ENOENT/)
-  const first = a.fix.worktree
+  assert.ok(turns.every(turn => turn.cwd !== root && !existsSync(turn.cwd)))
   await send(a, 'A2')
   assert.equal(a.fix.status, 'merged', a.fix.error)
-  assert.equal(first, a.fix.worktree)
+  assert.equal(turns[2].conversation.id, a.conversationId)
+  assert.match(turns[2].prompt[0].text, /A1/)
+  assert.equal(await git('branch', '--list', 'bugfix/*'), '')
   assert.equal(await git('show', 'main:A.txt'), 'A2')
   assert.equal(await git('show', 'main:B.txt'), 'B1')
   assert.equal(await git('rev-list', '--count', 'main'), '4')
@@ -311,47 +311,46 @@ test('基线有未提交内容时保留任务提交，继续修改后仍可手�
   assert.equal(await git('rev-list', '--count', bug.fix.branch), '2')
   await git('restore', 'README.md')
   await fixer.merge(request, bug.key)
-  assert.equal(bug.fix.status, 'applied', bug.fix.error)
-  await fixer.integrate(request)
+  assert.equal(bug.fix.status, 'merged', bug.fix.error)
+  assert.equal(await git('rev-parse', 'main'), bug.fix.appliedCommitSha)
   assert.equal(await git('show', 'main:README.md'), value)
 })
 
-test('即使设置里保存了 main，也只从项目当前分支创建任务并在该分支提交', async t => {
+test('自动应用从设置的 main 创建任务并提交，保持检出的其他分支不变', async t => {
   const { record, add, git, send, fixer, request, root } = await taskFixture(t, async spec => {
-    assert.equal((await readFile(path.join(spec.cwd, 'README.md'), 'utf8')).trim(), '当前分支内容')
+    assert.equal((await readFile(path.join(spec.cwd, 'README.md'), 'utf8')).trim(), '# fixture')
     await writeFile(path.join(spec.cwd, 'README.md'), '修复完成')
   })
   assert.equal(record.settings.baseBranch, 'main')
   await git('switch', '-c', 'feature/cart')
   await writeFile(path.join(root, 'README.md'), '当前分支内容')
   await git('-c', 'user.name=Test', '-c', 'user.email=test@localhost', 'commit', '-am', 'feature')
-  assert.equal((await fixer.getState(request)).settings.baseBranch, 'feature/cart')
+  assert.equal((await fixer.getState(request)).settings.baseBranch, 'main')
   const bug = add('购物车任务')
   await send(bug, '修改')
   assert.equal(bug.fix.status, 'merged', bug.fix.error)
-  assert.equal(bug.fix.baseBranch, 'feature/cart')
+  assert.equal(bug.fix.baseBranch, 'main')
   assert.equal(await git('branch', '--show-current'), 'feature/cart')
-  assert.equal(await git('show', 'main:README.md'), '# fixture')
-  assert.equal(await git('show', 'feature/cart:README.md'), '修复完成')
-  assert.equal(await git('rev-parse', 'HEAD'), bug.fix.appliedCommitSha)
+  assert.equal(await git('show', 'main:README.md'), '修复完成')
+  assert.equal(await git('show', 'feature/cart:README.md'), '当前分支内容')
+  assert.equal(await git('rev-parse', 'main'), bug.fix.appliedCommitSha)
 })
 
-test('任务运行时切换分支不会向任一项目分支写入，游离 HEAD 下禁止自动提交', async t => {
+test('任务运行时切换分支或检出游离 HEAD 仍只更新配置的基线', async t => {
   const { add, git, send, turns } = await taskFixture(t, async spec => {
-    await writeFile(path.join(spec.cwd, 'README.md'), '仅工作区修改')
-    await git('switch', '-c', 'another')
+    await writeFile(path.join(spec.cwd, 'README.md'), '仅工作区修改' + turns.length)
+    if (turns.length === 1) await git('switch', '-c', 'another')
   })
   const original = await git('rev-parse', 'HEAD')
   const bug = add('切换分支')
   await send(bug, '改说明')
-  assert.equal(bug.fix.status, 'pending', bug.fix.error)
-  assert.match(bug.fix.error, /切换/)
-  assert.equal(await git('rev-parse', 'main'), original)
+  assert.equal(bug.fix.status, 'merged', bug.fix.error)
+  assert.equal(await git('rev-parse', 'main'), bug.fix.appliedCommitSha)
   assert.equal(await git('rev-parse', 'another'), original)
-  assert.equal(await git('show', bug.fix.commitSha + ':README.md'), '仅工作区修改')
   await git('switch', '--detach')
-  await assert.rejects(send(add('游离'), '修改'), /检出本地分支/)
-  assert.equal(turns.length, 1)
+  await send(add('游离'), '修改')
+  assert.equal(await git('rev-parse', 'HEAD'), original)
+  assert.equal(await git('show', 'main:README.md'), '仅工作区修改2')
 })
 
 test('自动修复立即启动所选缺陷的独立对话，排队时也可查看请求', async t => {
@@ -377,13 +376,15 @@ test('自动修复立即启动所选缺陷的独立对话，排队时也可查�
   assert.equal((await view(bugs[1])).queued, false)
 })
 
-test('批量修复默认跟随检出的发布分支，无需预设分支名', async t => {
+test('批量修复要求明确选择基线，不能自动使用检出的分支', async t => {
   const { add, git, record, fixer, request } = await taskFixture(t, async spec => {
     await writeFile(path.join(spec.cwd, 'release.txt'), '本地提交')
   })
   record.settings.baseBranch = ''
   await git('switch', '-c', 'v1.2.3.4')
   const bug = add('修复发布版')
+  await assert.rejects(fixer.startBatch(request), /设置.*基线分支/)
+  await fixer.updateSettings(request, { baseBranch: 'v1.2.3.4' })
   await fixer.startBatch(request)
   await record.runtime.batchPromise
   assert.equal(bug.fix.status, 'merged', bug.fix.error)
@@ -402,7 +403,11 @@ test('并发任务有冲突时仅保留待合入提交，实际分支无冲突�
   const bugs = [add('同文件 A'), add('同文件 B')]
   await Promise.all(bugs.map(bug => send(bug, '修改')))
   assert.deepEqual(bugs.map(bug => bug.fix.status).sort(), ['merged', 'pending'])
-  assert.match(bugs.find(bug => bug.fix.status === 'pending').fix.error, /冲突/)
+  const pending = bugs.find(bug => bug.fix.status === 'pending').fix
+  assert.match(pending.error, /冲突文件.*README.md/)
+  assert.equal(await git('rev-parse', pending.branch), pending.commitSha)
+  assert.ok(existsSync(pending.worktree))
+  assert.doesNotMatch(await git('worktree', 'list'), /pick-/)
   assert.equal(await git('show', 'main:README.md'), bugs.find(bug => bug.fix.status === 'merged').conversationId)
   assert.equal(await git('status', '--porcelain'), '')
 })
@@ -650,6 +655,11 @@ test('确认重新修复后初始化对话详情上下文，清空旧消息/线�
   assert.ok(existsSync(path.join(repo.root, defectAttachmentPath)))
   assert.equal(bug.conversationAccess, null)
   assert.equal(turns[1].conversation.threadId, '')
+  assert.deepEqual(bug.fix.guidance, [])
+  assert.equal(existsSync(path.dirname(path.join(repo.root, chatAttachment.path))), false)
+  await turns[0].conversation.onThread(oldThreadId)
+  turns[0].onMessage('assistant', '上一轮迟到回复')
+  assert.equal(bug.desktopThreadId, newThreadId)
   assert.doesNotMatch(turns[1].prompt[0].text, /第一轮提问|旧回复内容|旧根因说明|旧改动说明|chat-note\.txt/)
 
   await assert.rejects(fixer.conversation(request, bug.key, oldConversationId), { code: 'unknown-bug' })
@@ -695,12 +705,15 @@ test('丢弃修复后初始化对话详情上下文，清空旧消息/线程/用
   const bug = store.appendTextDefect(record, { title: '丢弃清空上下文测试' })
   const oldConversationId = bug.conversationId
 
+  await fixer.saveBugImages(repo.root, bug, [{ name: 'kept.png', mime: 'image/png', dataBase64: 'YQ==' }])
+  const kept = bug.fix.attachments[0]
   await fixer.setConversationAccess(request, { key: bug.key, conversationId: oldConversationId, access: 'auto' })
   await fixer.sendMessage(request, {
     key: bug.key,
     conversationId: oldConversationId,
     mode: 'start',
     text: '丢弃前的提问',
+    files: [{ name: 'remove.txt', dataBase64: 'Yg==' }],
   })
   await until(() => !record.runtime.active.has(bug.key) && !record.runtime.waiters.has(bug.key))
   await record.saveChain
@@ -709,7 +722,18 @@ test('丢弃修复后初始化对话详情上下文，清空旧消息/线程/用
   assert.ok(existsSync(oldLogPath))
   assert.equal(bug.fix.guidance.length, 1)
 
+  const chatDir = path.dirname(path.join(repo.root, bug.fix.attachments[1].path))
+  assert.ok(existsSync(chatDir))
+  Object.assign(bug.fix, { appliedAt: 42, mergedAt: 45, appliedBy: 'auto', appliedWithoutCommit: true })
   await fixer.discard(request, bug.key)
+  assert.equal(existsSync(chatDir), false)
+  assert.deepEqual(bug.fix.attachments, [kept])
+  assert.ok(existsSync(path.join(repo.root, kept.path)))
+  assert.equal(bug.fix.appliedAt + bug.fix.mergedAt, 0)
+  assert.equal(bug.fix.appliedBy, '')
+  assert.equal(bug.fix.appliedWithoutCommit, false)
+  assert.deepEqual(bug.fix.checkoutBaseline, [])
+  await assert.rejects(fixer.discard(request, bug.key, oldConversationId), { code: 'unknown-bug' })
 
   assert.notEqual(bug.conversationId, oldConversationId)
   assert.equal(existsSync(oldLogPath), false)
@@ -725,4 +749,86 @@ test('丢弃修复后初始化对话详情上下文，清空旧消息/线程/用
   assert.equal(afterView.threadId, '')
   assert.equal(afterView.contextUsage, null)
   assert.deepEqual(afterView.messages, [])
+})
+
+test('撤回重修仅在撤回成功后轮换会话，清理聊天附件并保留缺陷图片', async t => {
+  const { add, root, record, request, fixer, git } = await taskFixture(t, async () => {})
+  const bug = add('旧版已合入')
+  const { key, conversationId } = bug
+  const worktree = path.join(root, '.codex-git-bugfix', 'branches', 'review')
+  await git('worktree', 'add', '-b', 'bugfix/review', worktree, 'main')
+  await writeFile(path.join(worktree, 'README.md'), '待撤回')
+  await git('-C', worktree, '-c', 'user.name=Test', '-c', 'user.email=test@localhost', 'commit', '-am', 'review')
+  record.integration = { status: 'active', branch: 'bugfix/review', baseBranch: 'main', worktree }
+  await fixer.saveBugImages(root, bug, [{ name: 'keep.png', mime: 'image/png', dataBase64: 'YQ==' }])
+  const kept = bug.fix.attachments[0]
+  await fixer.attachChatFiles(record, bug, [{ name: 'remove.txt', dataBase64: 'Yg==' }], '说明', 'start')
+  const chatDir = path.dirname(path.join(root, bug.fix.attachments[1].path))
+  await appendMessage(root, bug, 'user', '旧会话')
+  const log = path.join(root, '.codex-git-bugfix', 'conversations', conversationId + '.jsonl')
+  Object.assign(bug, { desktopThreadId: conversationId, conversationAccess: 'full', contextUsage: { usedTokens: 42 } })
+  Object.assign(bug.fix, { status: 'applied', appliedCommitSha: await git('rev-parse', 'bugfix/review'),
+    cause: '旧原因', change: '旧改动', guidance: [{ text: '旧引导' }], checkoutBaseline: [['x', 'y']] })
+  await writeFile(path.join(worktree, 'README.md'), '未提交')
+  await assert.rejects(fixer.withdraw(request, key), { code: 'integration-busy' })
+  assert.equal(bug.conversationId, conversationId)
+  assert.ok(existsSync(log) && existsSync(chatDir))
+  await git('-C', worktree, 'restore', 'README.md')
+  const state = await fixer.withdraw(request, key, conversationId)
+  assert.equal(state.counts.idle, 1)
+  assert.equal(await git('rev-parse', 'bugfix/review'), await git('rev-parse', 'main'))
+  assert.notEqual(bug.conversationId, conversationId)
+  assert.equal(existsSync(log), false)
+  assert.equal(existsSync(chatDir), false)
+  assert.deepEqual(bug.fix.attachments, [kept])
+  assert.ok(existsSync(path.join(root, kept.path)))
+  assert.deepEqual([bug.desktopThreadId, bug.contextUsage, bug.conversationAccess], ['', null, null])
+  assert.deepEqual(bug.fix.guidance, [])
+  assert.deepEqual(bug.fix.checkoutBaseline, [])
+  await assert.rejects(fixer.conversation(request, key, conversationId), { code: 'unknown-bug' })
+  assert.deepEqual((await fixer.conversation(request, key, bug.conversationId)).messages, [])
+})
+
+test('修复中、排队和冲突时拒绝重置并保留旧会话', async t => {
+  const { add, root, record, request, fixer } = await taskFixture(t, async () => {})
+  const bug = add('保护状态')
+  const { key, conversationId } = bug
+  await appendMessage(root, bug, 'user', '保留')
+  for (const block of ['active', 'waiters', 'merge']) {
+    if (block === 'merge') record.merge = { key }
+    else record.runtime[block] = new Map([[key, {}]])
+    for (const action of ['retry', 'discard', 'withdraw']) {
+      await assert.rejects(fixer[action](request, key), /修复|冲突/)
+      assert.equal(bug.conversationId, conversationId)
+      assert.equal((await readConversation(root, bug)).messages[0].text, '保留')
+    }
+    if (block === 'merge') record.merge = null
+    else record.runtime[block].clear()
+  }
+})
+
+test('旧版已丢弃的残留会话允许再次确认清理，加载和取消不改动原日志', async t => {
+  const repo = await makeTempRepo()
+  t.after(repo.dispose)
+  const ctx = stubContext()
+  const store = new RepoStore({ ctx })
+  const { record } = await store.ensure(repo.root)
+  const bug = store.appendTextDefect(record, { title: '旧版停止后已丢弃' })
+  const other = store.appendTextDefect(record, { title: '普通待修复' })
+  await appendMessage(repo.root, bug, 'error', '修复已被停止')
+  await appendMessage(repo.root, other, 'assistant', '保留此回复')
+  bug.fix.discardedAt = Date.now()
+  await store.save(record)
+  const fixer = new Fixer({ ctx, store: new RepoStore({ ctx }), autoBrief: false })
+  const request = { cwd: repo.root, sessionId: 'desktop' }
+  const { bugs } = await fixer.recordFor(request)
+  assert.equal(bugs[0].fix.hasDiscardedConversation, true)
+  assert.ok(!bugs[1].fix.hasDiscardedConversation)
+  assert.equal((await fixer.conversation(request, bug.key, bug.conversationId)).messages[0].text, '修复已被停止')
+  await fixer.discard(request, bug.key, bug.conversationId)
+  const restored = (await new RepoStore({ ctx }).ensure(repo.root)).record
+  assert.ok(!restored.bugs[0].fix.hasDiscardedConversation)
+  assert.notEqual(restored.bugs[0].conversationId, bug.conversationId)
+  assert.deepEqual((await readConversation(repo.root, restored.bugs[0])).messages, [])
+  assert.equal((await readConversation(repo.root, restored.bugs[1])).messages[0].text, '保留此回复')
 })

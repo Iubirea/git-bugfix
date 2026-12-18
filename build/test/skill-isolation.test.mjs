@@ -168,7 +168,7 @@ test('对话详情发送消息时向 Codex 传递未启用技能的禁用清单'
   const fixer = new Fixer({ ctx, store })
   const request = { sessionId: 's', cwd: repo.root }
 
-  await fixer.updateSettings(request, { subagentProvider: 'codex', useAllSkills: false, skillPaths: [] })
+  await fixer.updateSettings(request, { baseBranch: 'main', subagentProvider: 'codex', useAllSkills: false, skillPaths: [] })
   const imported = await fixer.importText(request, { title: '24清单序号不递增', content: '报表序号不对' })
   const bug = imported.bug
 

@@ -150,7 +150,7 @@ export async function ensureLocalExclude(repo) {
  */
 export async function listWorktrees(root, signal) {
   const result = await git({ cwd: root, args: ['worktree', 'list', '--porcelain'], signal, timeoutMs: 30000 })
-  if (result.code !== 0) return []
+  if (result.code !== 0) throw new Error(result.stderr.trim() || '无法读取 Git 工作区列表')
   const entries = []
   let current = undefined
   for (const line of result.stdout.split(/\r?\n/)) {
@@ -253,7 +253,7 @@ export async function deleteBranch(root, branch, signal) {
 export async function listLocalBranches(root, signal) {
   const result = await git({
     cwd: root,
-    args: ['for-each-ref', '--format=%(refname:short)%00%(objectname:short)%00%(committerdate:unix)', 'refs/heads'],
+    args: ['for-each-ref', '--format=%(refname:strip=2)%00%(objectname:short)%00%(committerdate:unix)', 'refs/heads'],
     signal,
     timeoutMs: 30000,
   })
@@ -324,6 +324,53 @@ export async function cherryPick(cwd, sha, signal) {
   const message = (result.stderr.trim() || result.stdout.trim() || 'git cherry-pick 失败')
     .split(/\r?\n/).slice(0, 12).join('\n')
   return { ok: false, conflict, message }
+}
+
+// Prepare every commit on a detached checkout. Only publish a complete pick
+// sequence, and only if the selected local branch still points at the same tip.
+export async function applyTaskCommits(root, { baseSha, commitSha }, target, staging) {
+  if (!baseSha || !commitSha) throw new Error('缺少任务基线或修复提交，请检查任务工作区')
+  const range = await git({ cwd: root, args: ['rev-list', '--reverse', `${baseSha}..${commitSha}`, '--'] })
+  if (range.code || !range.stdout.trim()) throw new Error('任务提交与基线之间没有可应用的提交，请检查任务分支')
+  await resolvePluginPath(root, staging, 'apply')
+  const checkout = await git({ cwd: root, args: ['worktree', 'add', '--detach', staging, target.sha] })
+  if (checkout.code) throw new Error(checkout.stderr.trim() || '创建临时应用工作区失败')
+  for (const sha of range.stdout.trim().split(/\r?\n/)) {
+    const pick = await cherryPick(staging, sha)
+    if (!pick.ok) {
+      throw new Error(pick.conflict.length
+        ? `应用到基线分支 ${target.branch} 时发生冲突，已保留任务提交。冲突文件：${pick.conflict.join('、')}`
+        : pick.message)
+    }
+  }
+  const landed = await headSha(staging)
+  if (!landed) throw new Error('无法读取临时工作区提交')
+  const ref = `refs/heads/${target.branch}`
+  const occupants = (await listWorktrees(root)).filter(item => item.branch === target.branch)
+  if (occupants.length > 1) throw new Error('多个工作区检出了基线分支，请检查后重试')
+  let result
+  if (occupants.length) {
+    const cwd = occupants[0].path
+    const [operation, status, branch, head] = await Promise.all([
+      pendingOperation(cwd), worktreeStatus(cwd, undefined, { includeUntracked: false }),
+      git({ cwd, args: ['symbolic-ref', '-q', 'HEAD'] }), headSha(cwd),
+    ])
+    if (branch.stdout.trim() !== ref || head !== target.sha) {
+      throw new Error(`基线分支 ${target.branch} 的检出分支或提交已变化，请重试`)
+    }
+    if (operation) throw new Error(`基线分支 ${target.branch} 的工作区有未完成的 Git 操作（${operation}），请处理后重试`)
+    const dirty = status.entries.filter(entry => !isExcludedBuildFile(entry.path))
+    if (dirty.length) {
+      const files = dirty.slice(0, 5).map(entry => entry.path).join('、')
+      throw new Error(`基线分支 ${target.branch} 的工作区有未提交的跟踪文件改动：${files}${dirty.length > 5 ? ' 等' : ''}。请处理后重试`)
+    }
+    // Let Git reject files that the merge would overwrite, including ignored files.
+    result = await git({ cwd, args: ['merge', '--ff-only', '--no-autostash', '--no-overwrite-ignore', '--no-edit', landed] })
+  } else {
+    result = await git({ cwd: root, args: ['update-ref', ref, landed, target.sha] })
+  }
+  if (result.code) throw new Error(result.stderr.trim() || '更新基线分支失败')
+  return landed
 }
 
 /**
@@ -412,10 +459,12 @@ export async function abortMergeIn(cwd, signal) {
  * Read working-tree status of a worktree.
  * @param {string} cwd - worktree path.
  * @param {AbortSignal} [signal] - caller cancellation.
+ * @param {{ includeUntracked?: boolean }} [options] - whether to enumerate untracked files.
  * @returns {Promise<{ clean: boolean, entries: Array<{ status: string, path: string }> }>} status facts.
  */
-export async function worktreeStatus(cwd, signal) {
-  const result = await git({ cwd, args: ['status', '--porcelain=v1', '-z', '--untracked-files=all'], signal, timeoutMs: 60000 })
+export async function worktreeStatus(cwd, signal, { includeUntracked = true } = {}) {
+  const untracked = includeUntracked ? 'all' : 'no'
+  const result = await git({ cwd, args: ['status', '--porcelain=v1', '-z', `--untracked-files=${untracked}`], signal, timeoutMs: 60000 })
   if (result.code !== 0) throw new Error(result.stderr.trim() || '无法读取 Git 工作区状态')
   const entries = []
   const parts = result.stdout.split('\u0000')

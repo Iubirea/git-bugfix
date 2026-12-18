@@ -130,7 +130,7 @@ test('待用户回复只标记需要审批或补充的缺陷，两个入口都�
       await writeFile(path.join(spec.cwd, 'cart.js'), 'export const emptyTotal = 0\n')
       return { structured: { status: 'fixed', detail: '已更新空购物车的总价。' } }
     })(),
-  }))
+  }), { globalConfigDir: path.join(repo.root, '.git', 'chat-settings') })
   const post = async (route, body) => (await fetch(url + 'api/git-bugfix/' + route,
     { method: 'POST', body: JSON.stringify(body) })).json()
   let browser
@@ -273,7 +273,7 @@ test('语音输入在完成录制后填充到会话栏，不自动发送', { ski
   const { url } = await serve(repo.root, () => {
     sentCount++
     return { dispose: async () => {}, result: Promise.resolve({ structured: { status: 'answered', detail: 'ok' } }) }
-  })
+  }, { globalConfigDir: path.join(repo.root, '.git', 'voice-settings') })
   const post = async (route, body) => (await fetch(url + 'api/git-bugfix/' + route,
     { method: 'POST', body: JSON.stringify(body) })).json()
   let browser

@@ -40,7 +40,7 @@ async function session(root,start,upgrade){
         if(!upgrade || (project.apiVersion??1)>=projectApiVersion)return s
         // The worker rejects shutdown during active tasks or writes.
         const stopped=await fetch(s.url+'shutdown',{method:'POST',redirect:'error',signal:AbortSignal.timeout(3000)})
-        if(!stopped.ok)return s
+        if(!stopped.ok)return {...s,upgradePending:true}
         await sleep(150)
         continue
       }
@@ -77,7 +77,9 @@ async function main(){
     else console.log(s.url)
     return
   }
-  const s=await session(root,cmd!=='close',cmd==='url'||cmd==='open')
+  const needsUpdate=['retry','fix','batch','continue','apply-all'].includes(cmd)
+  const s=await session(root,cmd!=='close',needsUpdate||cmd==='url'||cmd==='open')
+  if(needsUpdate&&s.upgradePending)throw Error('项目服务版本过旧，请等待当前任务结束后重试。')
   if(cmd==='close'){
     if(s)console.log(await (await fetch(s.url+'shutdown',{method:'POST'})).text())
     else console.log('此项目的工作台未运行。')

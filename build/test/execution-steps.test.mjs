@@ -1,4 +1,5 @@
 import test from 'node:test'
+import path from 'node:path'
 import assert from 'node:assert/strict'
 import cp from 'node:child_process'
 import { syncBuiltinESMExports } from 'node:module'
@@ -108,7 +109,7 @@ test('对话详情按时间线分组展示执行步骤，支持收缩展开且�
     emit('assistant', '已完成初步检查，正在执行最后一项验证。')
     emit('tool', 'npm run verify', 's4', { kind: 'command' })
     return { dispose: async () => {}, result: turnPromise }
-  })
+  }, { globalConfigDir: path.join(repo.root, '.git', 'step-settings') })
   const post = async (route, body) => (await fetch(url + 'api/git-bugfix/' + route,
     { method: 'POST', body: JSON.stringify(body) })).json()
   let browser

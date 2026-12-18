@@ -14,10 +14,8 @@ if (process.argv.includes('--stop')) {
     if (!res.ok) throw Error('无法停止网页服务。')
     console.log('已停止网页服务。')
   } else console.log('网页服务未运行。')
-  process.exit(0)
-}
-// Keep the gateway alive when the .cmd launcher exits, just like the project worker.
-if (process.argv.includes('--open') || process.argv.includes('--background')) {
+  // Let Node finish closing the HTTP handles before exiting on Windows.
+} else if (process.argv.includes('--open') || process.argv.includes('--background')) {
   await new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [fileURLToPath(import.meta.url), '--serve'], {
       env: workerEnv(), detached: true, windowsHide: true, stdio: ['ignore', 'ignore', 'ignore', 'ipc'],

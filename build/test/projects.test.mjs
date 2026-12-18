@@ -88,7 +88,8 @@ test('跨项目并发修复严格受全局「并行数」约束（同进程与�
   const reqA = { sessionId: 's1', cwd: repoA.root }
   const reqB = { sessionId: 's1', cwd: repoB.root }
 
-  await fixer.updateSettings(reqA, { parallel: 1, subagentProvider: 'codex' })
+  await fixer.updateSettings(reqB, { baseBranch: 'main' })
+  await fixer.updateSettings(reqA, { baseBranch: 'main', parallel: 1, subagentProvider: 'codex' })
   const stateB = await fixer.getState(reqB)
   assert.equal(stateB.settings.parallel, 1, '项目 B 应同步读取全局并行数')
 

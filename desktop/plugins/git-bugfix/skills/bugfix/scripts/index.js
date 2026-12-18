@@ -255,7 +255,7 @@ export function apply(ctx) {
   route('/api/git-bugfix/discard', 'POST', 'json', async ({ facts, body }) => {
     const key = typeof body?.key === 'string' ? body.key : ''
     if (key === '') throw new FixerError('missing-key', '缺少缺陷标识')
-    return { ok: true, state: await fixer.discard(facts, key) }
+    return { ok: true, state: await fixer.discard(facts, key, body?.conversationId) }
   })
 
   route('/api/git-bugfix/mark-fixed', 'POST', 'json', async ({ facts, body }) => {
@@ -273,13 +273,13 @@ export function apply(ctx) {
   route('/api/git-bugfix/withdraw', 'POST', 'json', async ({ facts, body }) => {
     const key = typeof body?.key === 'string' ? body.key : ''
     if (key === '') throw new FixerError('missing-key', '缺少缺陷标识')
-    return { ok: true, state: await fixer.withdraw(facts, key) }
+    return { ok: true, state: await fixer.withdraw(facts, key, body?.conversationId) }
   })
 
   route('/api/git-bugfix/retry', 'POST', 'json', async ({ facts, body }) => {
     const key = typeof body?.key === 'string' ? body.key : ''
     if (key === '') throw new FixerError('missing-key', '缺少缺陷标识')
-    return { ok: true, state: await fixer.retry(facts, key) }
+    return { ok: true, state: await fixer.retry(facts, key, body?.conversationId) }
   })
 
   route('/api/git-bugfix/settings', 'POST', 'json', async ({ facts, body }) => {
