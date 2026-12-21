@@ -11,6 +11,7 @@ import { makeTempRepo, runCommand, stubContext } from './helpers.mjs'
 import { RepoStore } from '../../desktop/plugins/git-bugfix/skills/bugfix/scripts/lib/state.js'
 
 import { Fixer, buildFixPrompt, interpretResult, looksLikeNonFatalBuildIssue, looksLikePermissionIssue, verificationVerdict } from '../../desktop/plugins/git-bugfix/skills/bugfix/scripts/lib/fixer.js'
+import { applyTaskCommits, formatGitError } from '../../desktop/plugins/git-bugfix/skills/bugfix/scripts/lib/git.js'
 
 test('对话命令按开头完整单词识别，引用按工作区路径读取', () => {
   assert.match(prompt({ guidance: '/init' }), /创建 AGENTS.md/)
@@ -276,4 +277,51 @@ test('应用到基线时保留有改动的跟踪文件和会被覆盖的本地�
   const state = await fixer.getState(request)
   assert.equal(state.bugs[0].fix.status, 'pending')
   assert.ok(state.bugs[0].fix.commitSha)
+})
+
+test('applyTaskCommits 优先在内存中合并提交，不创建临时 worktree 目录', async t => {
+  const repo = await makeTempRepo(t)
+  const git = async (...args) => (await runCommand('git', args, repo.root)).stdout.trim()
+  await git('branch', 'release')
+  const baseSha = await git('rev-parse', 'release')
+  await git('checkout', '-b', 'bugfix/mem-apply', baseSha)
+  await writeFile(path.join(repo.root, 'first.txt'), 'first\n')
+  await git('add', 'first.txt')
+  await git('-c', 'user.name=Alice', '-c', 'user.email=alice@example.com', 'commit', '-m', 'fix: first step')
+  await writeFile(path.join(repo.root, 'second.txt'), 'second\n')
+  await git('add', 'second.txt')
+  await git('-c', 'user.name=Bob', '-c', 'user.email=bob@example.com', 'commit', '-m', 'fix: second step')
+  const commitSha = await git('rev-parse', 'HEAD')
+  await git('checkout', 'release')
+  await writeFile(path.join(repo.root, 'other.txt'), 'base moved\n')
+  await git('add', 'other.txt')
+  await git('-c', 'user.name=Test', '-c', 'user.email=test@localhost', 'commit', '-m', 'chore: base move')
+  const targetSha = await git('rev-parse', 'release')
+
+  const staging = path.join(repo.root, '.codex-git-bugfix', 'apply', 'pick-mem-test')
+  const landed = await applyTaskCommits(repo.root, { baseSha, commitSha }, { branch: 'release', sha: targetSha }, staging)
+
+  assert.equal(existsSync(staging), false, '内存合并路径不应在磁盘创建临时 worktree')
+  assert.equal(await git('rev-parse', 'release'), landed)
+  assert.equal(await git('show', 'release:first.txt'), 'first')
+  assert.equal(await git('show', 'release:second.txt'), 'second')
+  assert.equal(await git('show', 'release:other.txt'), 'base moved')
+  assert.equal(await git('log', '-n', '1', '--format=%an <%ae> %s', 'release'), 'Bob <bob@example.com> fix: second step')
+  assert.equal(await git('log', '-n', '1', '--format=%an <%ae> %s', 'release~1'), 'Alice <alice@example.com> fix: first step')
+})
+
+test('formatGitError 过滤 worktree 进度刷屏并明确提示超时', () => {
+  const progress = 'Preparing worktree (detached HEAD 6792e85b)\nUpdating files:   0% (77/10185)\rUpdating files:  94% (9672/10185)'
+  assert.equal(
+    formatGitError({ stderr: progress, timedOut: true }, '创建临时应用工作区失败'),
+    '创建临时应用工作区失败（命令执行超时）',
+  )
+  assert.equal(
+    formatGitError({ stderr: `${progress}\nfatal: unable to checkout working tree`, timedOut: false }, '创建临时应用工作区失败'),
+    'fatal: unable to checkout working tree',
+  )
+  assert.equal(
+    formatGitError({ stderr: progress, timedOut: false }, '创建临时应用工作区失败'),
+    '创建临时应用工作区失败',
+  )
 })

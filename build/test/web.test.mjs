@@ -21,6 +21,7 @@ test('网页版只接受本机同源操作，取消选择不创建仓库，拒�
   assert.equal((await fetch(origin + '/open', { method: 'POST' })).status, 403)
   assert.deepEqual(await (await post('/browse', origin)).json(), { folder: '' })
   assert.deepEqual(await (await fetch(origin + '/project')).json(), { cwd: '' })
+  assert.match(await (await fetch(origin + '/picker.js')).text(), /Git版本需不低于2\.31\.0/)
   assert.equal((await fetch(origin + '/api/git-bugfix/state')).status, 404)
   assert.equal((await fetch(origin + '/server.mjs')).status, 404)
   await assert.rejects(projectRoot('relative'), /完整路径/)

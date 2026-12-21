@@ -44,6 +44,25 @@ function gitSubcommand(args) {
 }
 
 /**
+ * Format a failed git command's output into a concise operator-facing error,
+ * collapsing carriage-return progress overwrites and surfacing timeouts.
+ * @param {{ stdout?: string, stderr?: string, timedOut?: boolean }} result - git result.
+ * @param {string} fallback - default message when output has no actionable error.
+ * @returns {string} readable error message.
+ */
+export function formatGitError(result, fallback) {
+  if (result?.timedOut) return `${fallback}（命令执行超时）`
+  const raw = String(result?.stderr ?? '').trim() || String(result?.stdout ?? '').trim()
+  if (raw === '') return fallback
+  const lines = raw
+    .split('\n')
+    .map(line => line.split('\r').filter(Boolean).at(-1)?.trim() ?? '')
+    .filter(Boolean)
+  const meaningful = lines.filter(line => !/^(?:Preparing worktree\b|Updating files:|Checking out files:|HEAD is now at\b)/i.test(line))
+  return (meaningful.length > 0 ? meaningful : [fallback]).join('\n')
+}
+
+/**
  * Run one git command without a shell.
  * @param {object} options - invocation facts.
  * @param {string} options.cwd - directory to run in.
@@ -51,18 +70,20 @@ function gitSubcommand(args) {
  * @param {AbortSignal} [options.signal] - caller cancellation.
  * @param {number} [options.timeoutMs] - hard deadline.
  * @param {number} [options.maxBuffer] - stdout/stderr retention cap.
+ * @param {Record<string, string>} [options.env] - extra environment variables.
+ * @param {string} [options.input] - optional stdin payload.
  * @returns {Promise<{ code: number, stdout: string, stderr: string, timedOut: boolean }>}
  *   the command result; non-zero exits resolve instead of throwing.
  */
-export function git({ cwd, args, signal, timeoutMs = 120000, maxBuffer = 32 * 1024 * 1024 }) {
+export function git({ cwd, args, signal, timeoutMs = 120000, maxBuffer = 32 * 1024 * 1024, env, input }) {
   const subcommand = gitSubcommand(args)
   if (FORBIDDEN_GIT_SUBCOMMANDS.has(subcommand)) {
     return Promise.reject(new Error(`全局禁止执行 git ${subcommand}，仅允许本地提交`))
   }
   return new Promise((resolve, reject) => {
-    execFile('git', args, {
+    const child = execFile('git', args, {
       cwd,
-      env: { ...process.env, ...BASE_ENV },
+      env: { ...process.env, ...BASE_ENV, ...(env ?? {}) },
       timeout: timeoutMs,
       maxBuffer,
       windowsHide: true,
@@ -84,6 +105,9 @@ export function git({ cwd, args, signal, timeoutMs = 120000, maxBuffer = 32 * 10
         timedOut: error?.killed === true,
       })
     })
+    if (input !== undefined && child.stdin) {
+      child.stdin.end(input)
+    }
   })
 }
 
@@ -189,11 +213,11 @@ export async function createWorktree({ root, worktreePath, branch, baseSha, sign
   }
   const result = await git({
     cwd: root,
-    args: ['worktree', 'add', '-b', branch, worktreePath, baseSha],
+    args: ['worktree', 'add', '--quiet', '-b', branch, worktreePath, baseSha],
     signal,
     timeoutMs: 10 * 60 * 1000,
   })
-  if (result.code !== 0) return { ok: false, message: result.stderr.trim() || result.stdout.trim() || '创建 worktree 失败' }
+  if (result.code !== 0) return { ok: false, message: formatGitError(result, '创建 worktree 失败') }
   return { ok: true, message: '' }
 }
 
@@ -301,11 +325,11 @@ export async function createApplyWorktree({ root, worktreePath, branch, signal }
   await resolvePluginPath(root, worktreePath)
   const result = await git({
     cwd: root,
-    args: ['worktree', 'add', worktreePath, branch],
+    args: ['worktree', 'add', '--quiet', worktreePath, branch],
     signal,
     timeoutMs: 10 * 60 * 1000,
   })
-  if (result.code !== 0) return { ok: false, message: result.stderr.trim() || result.stdout.trim() || '创建应用 worktree 失败' }
+  if (result.code !== 0) return { ok: false, message: formatGitError(result, '创建应用 worktree 失败') }
   return { ok: true, message: '' }
 }
 
@@ -326,25 +350,94 @@ export async function cherryPick(cwd, sha, signal) {
   return { ok: false, conflict, message }
 }
 
-// Prepare every commit on a detached checkout. Only publish a complete pick
-// sequence, and only if the selected local branch still points at the same tip.
+// Replay commits in memory using `git merge-tree --write-tree` (Git 2.38+) to
+// avoid checking out thousands of files into a temporary worktree on apply.
+async function cherryPickInMemory(root, commits, ontoSha, targetBranch) {
+  let onto = ontoSha
+  for (const sha of commits) {
+    const rev = await git({ cwd: root, args: ['rev-list', '--parents', '-n', '1', sha] })
+    if (rev.code !== 0) return { supported: false }
+    const parents = rev.stdout.trim().split(/\s+/).slice(1)
+    if (parents.length !== 1) return { supported: false }
+    const parent = parents[0]
+    const meta = await git({
+      cwd: root,
+      args: ['show', '-s', '--format=%an%x00%ae%x00%ad%x00%B', '--date=raw', sha],
+    })
+    if (meta.code !== 0) return { supported: false }
+    const parts = meta.stdout.split('\u0000')
+    if (parts.length < 4) return { supported: false }
+    const [authorName, authorEmail, authorDate, ...rest] = parts
+    const message = rest.join('\u0000').replace(/\r?\n$/, '')
+    const merge = await git({
+      cwd: root,
+      args: ['merge-tree', '--write-tree', '--name-only', '--no-messages', '-z', `--merge-base=${parent}`, onto, sha],
+      timeoutMs: 120000,
+    })
+    if (merge.code === 1) {
+      const conflict = [...new Set(merge.stdout.split('\u0000').slice(1).filter(Boolean))]
+      if (conflict.length > 0) {
+        throw new Error(`应用到基线分支 ${targetBranch} 时发生冲突，已保留任务提交。冲突文件：${conflict.join('、')}`)
+      }
+      return { supported: false }
+    }
+    if (merge.code !== 0) return { supported: false }
+    const treeSha = merge.stdout.split('\u0000')[0]?.trim() ?? ''
+    if (!/^[0-9a-f]{40,64}$/i.test(treeSha)) return { supported: false }
+    const ontoTree = await git({ cwd: root, args: ['rev-parse', `${onto}^{tree}`] })
+    if (ontoTree.code !== 0) return { supported: false }
+    if (treeSha === ontoTree.stdout.trim()) {
+      throw new Error('没有可应用的新改动，目标基线可能已包含该提交')
+    }
+    const commit = await git({
+      cwd: root,
+      args: ['commit-tree', treeSha, '-p', onto],
+      input: message,
+      env: {
+        GIT_AUTHOR_NAME: authorName || 'Git Bugfix',
+        GIT_AUTHOR_EMAIL: authorEmail || 'git-bugfix@localhost',
+        GIT_AUTHOR_DATE: authorDate,
+        GIT_COMMITTER_NAME: 'Git Bugfix',
+        GIT_COMMITTER_EMAIL: 'git-bugfix@localhost',
+      },
+    })
+    if (commit.code !== 0 || !commit.stdout.trim()) return { supported: false }
+    onto = commit.stdout.trim()
+  }
+  return { supported: true, landed: onto }
+}
+
+// Prepare every commit in memory when Git supports `merge-tree --write-tree`,
+// falling back to a detached checkout. Only publish a complete pick sequence,
+// and only if the selected local branch still points at the same tip.
 export async function applyTaskCommits(root, { baseSha, commitSha }, target, staging) {
   if (!baseSha || !commitSha) throw new Error('缺少任务基线或修复提交，请检查任务工作区')
   const range = await git({ cwd: root, args: ['rev-list', '--reverse', `${baseSha}..${commitSha}`, '--'] })
   if (range.code || !range.stdout.trim()) throw new Error('任务提交与基线之间没有可应用的提交，请检查任务分支')
-  await resolvePluginPath(root, staging, 'apply')
-  const checkout = await git({ cwd: root, args: ['worktree', 'add', '--detach', staging, target.sha] })
-  if (checkout.code) throw new Error(checkout.stderr.trim() || '创建临时应用工作区失败')
-  for (const sha of range.stdout.trim().split(/\r?\n/)) {
-    const pick = await cherryPick(staging, sha)
-    if (!pick.ok) {
-      throw new Error(pick.conflict.length
-        ? `应用到基线分支 ${target.branch} 时发生冲突，已保留任务提交。冲突文件：${pick.conflict.join('、')}`
-        : pick.message)
+  const commits = range.stdout.trim().split(/\r?\n/)
+  let landed = ''
+  const inMemory = await cherryPickInMemory(root, commits, target.sha, target.branch)
+  if (inMemory.supported) {
+    landed = inMemory.landed
+  } else {
+    await resolvePluginPath(root, staging, 'apply')
+    const checkout = await git({
+      cwd: root,
+      args: ['worktree', 'add', '--quiet', '--detach', staging, target.sha],
+      timeoutMs: 10 * 60 * 1000,
+    })
+    if (checkout.code) throw new Error(formatGitError(checkout, '创建临时应用工作区失败'))
+    for (const sha of commits) {
+      const pick = await cherryPick(staging, sha)
+      if (!pick.ok) {
+        throw new Error(pick.conflict.length
+          ? `应用到基线分支 ${target.branch} 时发生冲突，已保留任务提交。冲突文件：${pick.conflict.join('、')}`
+          : pick.message)
+      }
     }
+    landed = await headSha(staging)
+    if (!landed) throw new Error('无法读取临时工作区提交')
   }
-  const landed = await headSha(staging)
-  if (!landed) throw new Error('无法读取临时工作区提交')
   const ref = `refs/heads/${target.branch}`
   const occupants = (await listWorktrees(root)).filter(item => item.branch === target.branch)
   if (occupants.length > 1) throw new Error('多个工作区检出了基线分支，请检查后重试')
@@ -365,11 +458,15 @@ export async function applyTaskCommits(root, { baseSha, commitSha }, target, sta
       throw new Error(`基线分支 ${target.branch} 的工作区有未提交的跟踪文件改动：${files}${dirty.length > 5 ? ' 等' : ''}。请处理后重试`)
     }
     // Let Git reject files that the merge would overwrite, including ignored files.
-    result = await git({ cwd, args: ['merge', '--ff-only', '--no-autostash', '--no-overwrite-ignore', '--no-edit', landed] })
+    result = await git({
+      cwd,
+      args: ['merge', '--ff-only', '--no-autostash', '--no-overwrite-ignore', '--no-edit', landed],
+      timeoutMs: 10 * 60 * 1000,
+    })
   } else {
     result = await git({ cwd: root, args: ['update-ref', ref, landed, target.sha] })
   }
-  if (result.code) throw new Error(result.stderr.trim() || '更新基线分支失败')
+  if (result.code) throw new Error(formatGitError(result, '更新基线分支失败'))
   return landed
 }
 
