@@ -19,22 +19,22 @@ test('只采集 CLI 公开回复和命令，不展示内部事件或命令输出
   assert.equal(publicMessage('invalid'), undefined)
 })
 
-test('重导入和重启保留已选权限，未打开的会话等待首次选择', async t => {
+test('重导入和重启保留线程绑定，移除旧权限副本', async t => {
   const repo = await makeTempRepo()
   t.after(repo.dispose)
   const store = new RepoStore(stubContext())
   const { record } = await store.ensure(repo.root)
   const rows = ['A', 'B', 'C'].map((key, row) => ({ key, title: key, id: key, row }))
   store.importDefects(record, rows.slice(0, 2))
-  record.bugs[0].conversationAccess = 'request'
-  record.bugs[1].conversationAccess = 'auto'
-  record.settings.chatAccess = 'full'
+  const id = record.bugs[0].conversationId
+  Object.assign(record.bugs[0], { desktopThreadId: id, threadCwd: repo.root, conversationAccess: 'full' })
   store.importDefects(record, rows)
   store.appendTextDefect(record, { title: '新会话' })
-  record.settings.chatAccess = 'request'
   await store.save(record)
   const { record: restored } = await new RepoStore(stubContext()).ensure(repo.root)
-  assert.deepEqual(restored.bugs.map(bug => bug.conversationAccess), ['request', 'auto', null, null])
+  assert.ok(restored.bugs.every(bug => !('conversationAccess' in bug)))
+  assert.equal(restored.bugs[0].desktopThreadId, id)
+  assert.equal(restored.bugs[0].threadCwd, repo.root)
 })
 
 test('旧记录迁移一次，增量更新有序，重载、重导入、切换缺陷时保留独立历史', async t => {
@@ -623,7 +623,6 @@ test('确认重新修复后初始化对话详情上下文，清空旧消息/线�
   const defectAttachmentPath = bug.fix.attachments[0].path
   const oldConversationId = bug.conversationId
 
-  await fixer.setConversationAccess(request, { key: bug.key, conversationId: oldConversationId, access: 'full' })
   await fixer.sendMessage(request, {
     key: bug.key,
     conversationId: oldConversationId,
@@ -653,11 +652,11 @@ test('确认重新修复后初始化对话详情上下文，清空旧消息/线�
   assert.equal(existsSync(path.join(repo.root, chatAttachment.path)), false)
   assert.deepEqual(bug.fix.attachments.map(att => att.path), [defectAttachmentPath])
   assert.ok(existsSync(path.join(repo.root, defectAttachmentPath)))
-  assert.equal(bug.conversationAccess, null)
+  assert.equal(bug.conversationAccess, undefined)
   assert.equal(turns[1].conversation.threadId, '')
   assert.deepEqual(bug.fix.guidance, [])
   assert.equal(existsSync(path.dirname(path.join(repo.root, chatAttachment.path))), false)
-  await turns[0].conversation.onThread(oldThreadId)
+  await assert.rejects(turns[0].conversation.onThread(oldThreadId), /缺陷已变更/)
   turns[0].onMessage('assistant', '上一轮迟到回复')
   assert.equal(bug.desktopThreadId, newThreadId)
   assert.doesNotMatch(turns[1].prompt[0].text, /第一轮提问|旧回复内容|旧根因说明|旧改动说明|chat-note\.txt/)
@@ -707,7 +706,6 @@ test('丢弃修复后初始化对话详情上下文，清空旧消息/线程/用
 
   await fixer.saveBugImages(repo.root, bug, [{ name: 'kept.png', mime: 'image/png', dataBase64: 'YQ==' }])
   const kept = bug.fix.attachments[0]
-  await fixer.setConversationAccess(request, { key: bug.key, conversationId: oldConversationId, access: 'auto' })
   await fixer.sendMessage(request, {
     key: bug.key,
     conversationId: oldConversationId,
@@ -739,7 +737,7 @@ test('丢弃修复后初始化对话详情上下文，清空旧消息/线程/用
   assert.equal(existsSync(oldLogPath), false)
   assert.equal(bug.desktopThreadId, '')
   assert.equal(bug.contextUsage, null)
-  assert.equal(bug.conversationAccess, null)
+  assert.equal(bug.conversationAccess, undefined)
   assert.deepEqual(bug.fix.guidance, [])
   assert.equal(bug.fix.status, 'idle')
 
@@ -766,7 +764,7 @@ test('撤回重修仅在撤回成功后轮换会话，清理聊天附件并保�
   const chatDir = path.dirname(path.join(root, bug.fix.attachments[1].path))
   await appendMessage(root, bug, 'user', '旧会话')
   const log = path.join(root, '.codex-git-bugfix', 'conversations', conversationId + '.jsonl')
-  Object.assign(bug, { desktopThreadId: conversationId, conversationAccess: 'full', contextUsage: { usedTokens: 42 } })
+  Object.assign(bug, { desktopThreadId: conversationId, threadCwd: root, contextUsage: { usedTokens: 42 } })
   Object.assign(bug.fix, { status: 'applied', appliedCommitSha: await git('rev-parse', 'bugfix/review'),
     cause: '旧原因', change: '旧改动', guidance: [{ text: '旧引导' }], checkoutBaseline: [['x', 'y']] })
   await writeFile(path.join(worktree, 'README.md'), '未提交')
@@ -782,7 +780,7 @@ test('撤回重修仅在撤回成功后轮换会话，清理聊天附件并保�
   assert.equal(existsSync(chatDir), false)
   assert.deepEqual(bug.fix.attachments, [kept])
   assert.ok(existsSync(path.join(root, kept.path)))
-  assert.deepEqual([bug.desktopThreadId, bug.contextUsage, bug.conversationAccess], ['', null, null])
+  assert.deepEqual([bug.desktopThreadId, bug.contextUsage, bug.threadCwd], ['', null, ''])
   assert.deepEqual(bug.fix.guidance, [])
   assert.deepEqual(bug.fix.checkoutBaseline, [])
   await assert.rejects(fixer.conversation(request, key, conversationId), { code: 'unknown-bug' })

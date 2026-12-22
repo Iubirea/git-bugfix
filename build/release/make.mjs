@@ -58,11 +58,15 @@ const files =`)
   return {contents:"import {getAsset} from 'node:sea'\n"+s,loader:'js'}
 }
 try {
-  for(const name of ['.codex-plugin/plugin.json','plugin.json','assets/icon.svg','LICENSE','skills/bugfix/SKILL.md',
+  for(const name of ['.codex-plugin/plugin.json','plugin.json','mcp.json','assets/icon.svg','LICENSE','skills/bugfix/SKILL.md',
     ...['react.LICENSE','react-dom.LICENSE','lib/smol-toml.LICENSE'].map(x=>'skills/bugfix/scripts/'+x)]){
     const data=name.endsWith('.md')?Buffer.from(replace(text(core+'/'+name),'node "<技能目录>/scripts/bugfix.mjs"','& "<技能目录>/scripts/Git-Bugfix.exe" cli')):read(core+'/'+name)
-    files[name]=data
-    asset('plugins/git-bugfix/'+name,data)
+    if(name==='mcp.json'){
+      const config=JSON.parse(data)
+      Object.assign(config.mcpServers['git-bugfix'],{command:'./skills/bugfix/scripts/Git-Bugfix.exe',args:['cli','mcp']})
+      files[name]=Buffer.from(JSON.stringify(config))
+    } else files[name]=data
+    asset('plugins/git-bugfix/'+name,files[name])
   }
   asset('.agents/plugins/marketplace.json',read('desktop/.agents/plugins/marketplace.json'))
   for(const name of ['index.html','errors-client.js','client.js','react.js','react-dom.js','theme.css','icon.svg','web/index.html','web/picker.js','web/web.css']){

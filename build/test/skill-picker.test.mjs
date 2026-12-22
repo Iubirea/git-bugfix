@@ -77,9 +77,13 @@ test('左侧栏伸缩、三页签切换、技能开关与设置即时保存', { 
     await page.waitForFunction(() => document.querySelector('.bf-skills-toggle-all')?.getAttribute('aria-pressed') === 'false')
     assert.equal(await betaSwitch.getAttribute('aria-checked'), 'false')
 
+    const manage = page.getByRole('switch', { name: '工作台管控技能' })
+    assert.equal(await manage.getAttribute('aria-checked'), 'true')
+    await manage.click()
+    await page.getByText('当前遵循 Codex 的技能配置。', { exact: false }).waitFor()
     // 4. 切换到“设置”页签：纵向两列排列，复选框改为开关，修改即时保存且无“保存设置”按钮
     await settingsTab.click()
-    await page.locator('#bf-model:enabled').waitFor()
+    await page.getByText('Codex 客户端默认设置').waitFor()
     assert.equal(await page.getByRole('button', { name: '保存设置' }).count(), 0)
 
     const rows = page.locator('.bf-setting-row')
@@ -106,7 +110,7 @@ test('左侧栏伸缩、三页签切换、技能开关与设置即时保存', { 
     // 刷新页面验证设置已持久化保存
     await page.reload()
     await page.locator('.bf-sidebar').getByRole('tab', { name: /设置/ }).click()
-    await page.locator('#bf-model:enabled').waitFor()
+    await page.getByText('Codex 客户端默认设置').waitFor()
     assert.equal(await page.getByRole('switch', { name: '修复后编译验证' }).getAttribute('aria-checked'), 'true')
     assert.equal(await page.locator('#bf-diagnose-mode').inputValue(), 'thorough')
     assert.equal(await page.locator('#bf-parallel').inputValue(), '3')

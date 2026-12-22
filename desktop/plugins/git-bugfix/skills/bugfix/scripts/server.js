@@ -7,7 +7,7 @@ import {createHash,randomBytes} from 'node:crypto'
 import {homedir} from 'node:os'
 import path from 'node:path'
 import {apply} from './index.js'
-import {startActivation} from './codex.js'
+import {startActivation,createSessionClient} from './codex.js'
 import {resolvePluginPath} from './lib/paths.js'
 import {git,resolveRepo} from './lib/git.js'
 import {FixerError} from './lib/fixer.js'
@@ -15,7 +15,7 @@ import {readProjectsRegistry,writeProjectsRegistry} from './lib/concurrency.js'
 
 const exec=promisify(execFile)
 const base='/api/git-bugfix/'
-export const projectApiVersion=11
+export const projectApiVersion=18
 const limit=32*1024*1024
 const types={'errors-client.js':'text/javascript','react.js':'text/javascript','react-dom.js':'text/javascript','client.js':'text/javascript','index.html':'text/html','theme.css':'text/css','icon.svg':'image/svg+xml'}
 
@@ -83,7 +83,9 @@ export async function serve(root,activate=startActivation,options={}){
   }
   const routes=new Map()
   const facts={sessionId:'desktop',cwd:root}
+  let codex=options.codexClient
   const ctx={
+    codexClient:codex || activate===startActivation ? () => codex ??= createSessionClient(root) : undefined,
     facts,
     globalConfigDir,
     factsFor(request){
@@ -135,7 +137,13 @@ export async function serve(root,activate=startActivation,options={}){
     projects.delete(id)
     await writeProjectsRegistry(globalConfigDir,[...projects.values()])
   }
-  const close=()=>{server.close();server.closeIdleConnections()}
+  const close=()=>{
+    server.close()
+    server.closeIdleConnections()
+    // A long poll can still hold a keep-alive socket during a worker upgrade.
+    const drain=setTimeout(()=>server.closeAllConnections(),3000).unref()
+    server.once('close',()=>clearTimeout(drain))
+  }
   async function readJsonBody(req){
     const parts=[]
     let size=0
@@ -192,6 +200,18 @@ export async function serve(root,activate=startActivation,options={}){
         report('project',err)
         return sendJson(400,{ok:false,error:err?.message||'无法打开文件夹。'})
       } finally { picking=false }
+    }
+    // Native tools locate the worker by repository root. Switching projects
+    // must reach that same worker instead of loading a second copy of its state.
+    if(file==='projects/native-open' && req.method==='POST' && options.nativeProjectUrl){
+      try {
+        const {id}=await readJsonBody(req)
+        const target=projects.get(id)
+        if(!target || projectIdOf(await validateProjectRoot(target))!==id)throw Error('项目路径已变化，请重新选择。')
+        return sendJson(200,{href:await options.nativeProjectUrl(target)})
+      } catch(err) {
+        return sendJson(400,{error:err.message})
+      }
     }
     if(file==='projects/add' && req.method==='POST'){
       try {
@@ -254,6 +274,7 @@ export async function serve(root,activate=startActivation,options={}){
     } finally {if(post)writing.delete(lockKey)}
   }
   const server=createServer((req,res)=>{
+    if(!server.listening){res.writeHead(503,{Connection:'close'});res.end();return}
     requests++
     handle(req,res).catch(err=>{report('worker',err);if(!res.headersSent)res.writeHead(500);res.end()}).finally(()=>requests--)
   })
@@ -264,7 +285,12 @@ export async function serve(root,activate=startActivation,options={}){
   try {await writeFile(registry,JSON.stringify(session),{flag:'wx',mode:0o600})}
   catch(err){close();throw err}
   const timer=setInterval(()=>{if(!busy()&&!requests&&Date.now()-last>30*60*1000)close()},30000)
-  server.on('close',()=>{clearInterval(timer);unlink(registry).catch(()=>{})})
+  server.on('close',()=>{
+    clearInterval(timer)
+    if(codex?.dispose)codex.dispose()
+    else codex?.close()
+    unlink(registry).catch(()=>{})
+  })
   try {record=await ctx.fixer.recordFor(facts)}
   catch(err){close();throw err}
   return session

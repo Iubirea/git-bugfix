@@ -117,13 +117,16 @@ test('读取 CLI 分页目录，过滤隐藏项和私密字段，优先配置文
          if(method==='config/read')result={config:{model:'second',model_reasoning_effort:'high',secret:'private'}}
          if(method==='model/list')result=params.cursor?
            {data:[{id:'item2',model:'second',displayName:'模型二',defaultReasoningEffort:'low',
-             supportedReasoningEfforts:[{reasoningEffort:'high',description:'private'},'low','high',null,'invalid','ultra']}]}:
+             supportedReasoningEfforts:[{reasoningEffort:'high',description:'深入分析'},'low','high',null,'invalid','ultra']}]}:
            {data:[{model:'first',isDefault:true,reasoningEfforts:['medium',{effort:'xhigh'}],defaultReasoningEffort:'bogus'},{model:'hidden',hidden:true}],nextCursor:'more'}
          console.log(JSON.stringify({id,result}))
        })`],opts)
    }
    syncBuiltinESMExports()
-   assert.deepEqual(await listCodexModels(process.cwd()),{defaultModel:'second',defaultReasoningEffort:'high',models:[
+   const {models,defaultModel,defaultReasoningEffort,accessOptions}=await listCodexModels(process.cwd())
+   assert.deepEqual(accessOptions,['read','request','auto','full'])
+   assert.equal(models[1].effortDescriptions.high,'深入分析')
+   assert.deepEqual({models:models.map(({effortDescriptions,description,serviceTiers,...model})=>model),defaultModel,defaultReasoningEffort},{defaultModel:'second',defaultReasoningEffort:'high',models:[
      {id:'first',name:'first',supportedReasoningEfforts:['medium','xhigh']},
      {id:'second',name:'模型二',supportedReasoningEfforts:['low','high','ultra'],defaultReasoningEffort:'low'},
    ]})
@@ -204,8 +207,8 @@ test('列表修复创建持久客户端会话，命名失败不影响受限修�
  assert.equal(saved,'test')
  assert.equal(result.structured.title,'缺陷修复 #523')
  assert.equal(result.structured.options.ephemeral,false)
- assert.equal(result.structured.options.sandbox,'workspace-write')
- assert.equal(result.structured.options.approvalPolicy,'never')
+ assert.equal(result.structured.options.sandbox,undefined)
+ assert.equal(result.structured.options.approvalPolicy,undefined)
 })
 
 test('点击修复、继续修复、重新修复立即返回 preparing 状态以触发界面刷新和轮询',async()=>{

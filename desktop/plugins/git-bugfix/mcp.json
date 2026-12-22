@@ -1,0 +1,11 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+  "mcpServers": {
+    "git-bugfix": {
+      "type": "stdio",
+      "cwd": "./",
+      "command": "node",
+      "args": ["./skills/bugfix/scripts/bugfix.mjs", "mcp"]
+    }
+  }
+}

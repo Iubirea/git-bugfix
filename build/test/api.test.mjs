@@ -115,7 +115,7 @@ test('CLI 不可用后通过 Responses API 检索、只读问答和精确修改�
   }
 })
 
-test('CLI 和 API 都失败时，弹窗接口只记录一次可操作的错误，不回传密钥或 HTTP 原文', async t => {
+test('客户端线程不可用时返回诊断，不重放到备用 API 或记录独立对话', async t => {
   const { home, cwd } = await fixture(t)
   const { url } = await serve(cwd, undefined, { globalConfigDir: path.join(cwd, '.git', 'api-settings') })
   const request = globalThis.fetch
@@ -124,7 +124,8 @@ test('CLI 和 API 都失败时，弹窗接口只记录一次可操作的错误�
     payload ? { method: 'POST', body: JSON.stringify(payload) } : {})).json()
   const { bug: { key, conversationId } } = await api('import-text', { content: '示例' })
   await api('settings', { baseBranch: 'main' })
-  globalThis.fetch = async () => new Response('secret-key', { status: 401 })
+  let forwarded = false
+  globalThis.fetch = async () => { forwarded = true; return new Response('secret-key', { status: 401 }) }
   for (const n of [1, 2]) {
     if (n === 2) await writeFile(path.join(home, 'auth.json'), '{"OPENAI_API_KEY":"secret-key"}')
     assert.ok((await api('message', { key, conversationId, text: '问题', mode: n === 1 ? 'start' : 'continue' })).ok)
@@ -134,10 +135,9 @@ test('CLI 和 API 都失败时，弹窗接口只记录一次可操作的错误�
       if (data.mode === 'continue' && data.status === 'failed') break
       await delay(30)
     }
-    const errors = data.messages.filter(m => m.role === 'error')
-    assert.equal(errors.length, n)
-    assert.match(errors.at(-1).text, /Codex CLI.*备用 API 不可用/)
-    assert.match(errors.at(-1).text, n === 1 ? /未找到 API Key/ : /401/)
+    assert.equal(forwarded, false)
+    assert.match(data.error, /Codex CLI/)
+    assert.equal(data.messages.filter(m => m.role === 'error').length, 0)
     assert.ok(!JSON.stringify(data).includes('secret-key'))
   }
 })

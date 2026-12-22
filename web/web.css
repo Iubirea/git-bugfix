@@ -26,6 +26,7 @@
 .project-heading .project-close{padding:4px;display:flex;border-radius:5px}
 .project-form p,.current-path,.project-form [role=status]{margin:7px 0 14px;color:#526680;font-size:12px}
 .web-home p{font-size:13px;margin:8px 0 18px}
+.project-requirements{display:flex;flex-wrap:wrap;column-gap:10px}
 .current-path{margin-bottom:0;overflow-wrap:anywhere}
 .current-path span{color:#203854}
 .project-form input{flex:1;min-width:0;border:1px solid #c9d6e6;padding:0 11px;border-radius:8px;color:inherit;height:36px}

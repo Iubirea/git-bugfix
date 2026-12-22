@@ -24,7 +24,9 @@ import { isDeepStrictEqual } from 'node:util'
 import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { resolvePluginPath, removeAttachment } from './paths.js'
-import { appendMessage, displayMessages, readConversation, recentDialogue, removeConversation } from './conversation.js'
+import { checkThread, clientBusy, clientQueued, turnOptions, effectiveSettings } from './codex-client.js'
+import { reportUsage } from './context.js'
+import { threadPage, appendMessage, displayMessages, readConversation, recentDialogue, removeConversation } from './conversation.js'
 
 import {
   abortCherryPickIn,
@@ -66,8 +68,6 @@ import {
   repairSettings,
   syncRepairSettings,
   readGlobalParallel,
-  readGlobalChatAccess,
-  writeGlobalChatAccess,
   writeGlobalParallel,
 } from './concurrency.js'
 import {
@@ -108,8 +108,14 @@ const BRIEF_SCHEMA = {
   additionalProperties: false,
 }
 
+function hostMessage(record, bug, ...args) {
+  if (record.runtime.threadBacked) return Promise.resolve()
+  return appendMessage(record.root, bug, ...args)
+}
+
 function recordGuidance(record, bug, text, source) {
-  const saved = appendMessage(record.root, bug, 'user', text, source)
+  if (record.runtime.threadBacked) return Promise.resolve()
+  const saved = hostMessage(record, bug, 'user', text, source)
   bug.fix.guidance = [...(bug.fix.guidance ?? []), { at: Date.now(), text }].slice(-20)
   return saved
 }
@@ -133,7 +139,7 @@ function conversationMode(record, bug) {
   return bug.fix.worktree ? 'continue' : 'start'
 }
 
-async function checkTaskWorktree(record, bug, signal, expectedBranch) {
+export async function checkTaskWorktree(record, bug, signal, expectedBranch) {
   const { worktree, branch, baseBranch, baseSha, commitSha } = bug.fix
   if (expectedBranch !== undefined && baseBranch !== expectedBranch) {
     throw new FixerError('base-changed', '此任务基于 ' + baseBranch + '，请在设置中选回该基线继续，或基于新分支重新修复')
@@ -156,9 +162,6 @@ async function checkTaskWorktree(record, bug, signal, expectedBranch) {
     bug.fix.commitSha = entry.head
   }
 }
-
-// Resume only a CLI thread created by this worker for this defect and directory.
-const cliThreads = new WeakMap()
 
 function transcript(record, bug, signal, entry) {
   const conversationId = bug.conversationId
@@ -186,7 +189,7 @@ function transcript(record, bug, signal, entry) {
         ...(durationMs !== undefined ? { durationMs } : {}),
       }
       if (stepId) {
-        lastWrite = appendMessage(record.root, bug, 'tool-end', '', undefined, stepMeta)
+        lastWrite = hostMessage(record, bug, 'tool-end', '', undefined, stepMeta)
         lastWrite.catch(error => console.warn('保存对话失败', error))
       }
       return
@@ -214,10 +217,10 @@ function transcript(record, bug, signal, entry) {
     await lastWrite
     if (result?.structured) {
       if (!isDeepStrictEqual(lastReply, result.structured)) {
-        await appendMessage(record.root, bug, 'assistant', JSON.stringify(result.structured))
+        await hostMessage(record, bug, 'assistant', JSON.stringify(result.structured))
       }
     } else if (result?.diagnostic) {
-      await appendMessage(record.root, bug, 'error', result.diagnostic)
+      await hostMessage(record, bug, 'error', result.diagnostic)
     }
   }
   return { onMessage, finish }
@@ -235,7 +238,7 @@ function runtimeWaiters(record) {
   return record.runtime.waiters
 }
 
-function isDefectActive(record, key) {
+export function isDefectActive(record, key) {
   return record.runtime.active.has(key) || runtimeWaiters(record).has(key)
     || record.runtime.queue.includes(key) || record.runtime.updating?.has(key) === true
 }
@@ -286,7 +289,7 @@ function buildActivationSpec({ provider, label, cwd, prompt, parent, signal, mod
     ...(!isSpawn && codexModel ? { codexModel } : {}),
     ...(!isSpawn && codexReasoningEffort ? { codexReasoningEffort } : {}),
     ...(!isSpawn && Array.isArray(disabledSkillPaths) && disabledSkillPaths.length ? { disabledSkillPaths } : {}),
-    ...(chat ? { access: chat.access, hasChatFiles: chat.hasFiles } : {}),
+    ...(chat ? { access: chat.access, serviceTier: chat.serviceTier, hasChatFiles: chat.hasFiles } : {}),
     ...(outputSchema !== undefined ? { outputSchema } : {}),
     ...(isSpawn && model !== undefined
       ? {
@@ -596,7 +599,7 @@ function formatRoundFixes(record, currentBugKey) {
  * @param {object} facts - defect, repository, and skill context.
  * @returns {string} prompt text.
  */
-export function buildFixPrompt({ bug, record, worktree, branch, baseSha, baseBranch, skill, verify, resume = false, previousQuestion = '', guidance = '', dialogue = '', repoBrief = '', rootAgents = '', diagnoseMode = 'ask_first', useStructuredTool = true }) {
+export function buildFixPrompt({ bug, record, worktree, branch, baseSha, baseBranch, skill, verify, resume = false, previousQuestion = '', guidance = '', dialogue = '', repoBrief = '', rootAgents = '', diagnoseMode = 'ask_first', useStructuredTool = true, freeText = false }) {
   const thorough = normalizeDiagnoseMode(diagnoseMode) === 'thorough'
   const lines = []
   const command = guidance.trim().match(/^\/(init|plan|review|mention)(?=\s|$)/i)?.[1].toLowerCase()
@@ -652,7 +655,7 @@ export function buildFixPrompt({ bug, record, worktree, branch, baseSha, baseBra
   if (guidance.includes('@') || command === 'mention') {
     lines.push('将 @路径、@"含空格的路径" 和 /mention 后的路径视为项目相对路径。先读取工作区文件或查看目录，缺失时按相同相对路径只读查阅主仓库的本地文件。禁止路径越界或跟随指向仓库外的链接。路径不存在时明确告知用户。')
   }
-  const reportAction = useStructuredTool
+  const reportAction = freeText ? '向用户说明需要确认的问题' : useStructuredTool
     ? '调用 `structured_output` 上报 `status = "needs_confirmation"`（禁止调用 `ask_user_question`）'
     : '结束探索并在最终回复末尾按约定 JSON 代码块上报 `status = "needs_confirmation"`'
   if (command === 'plan' || command === 'review') {
@@ -680,7 +683,7 @@ export function buildFixPrompt({ bug, record, worktree, branch, baseSha, baseBra
     lines.push('   - 定位已超过 ~15 步仍未锁定唯一根因，或存在多条相互竞争的改法；')
     lines.push('   - 配置与代码存在历史不一致、或需修改公共配置/跨模块取舍，无法仅凭代码唯一推断产品意图；')
     lines.push('   - 与本轮已修复缺陷（`<round_fixes>`）疑似重复、或涉及同一文件/逻辑冲突，需确认是否已解决或如何兼容。')
-    lines.push('   上报 `needs_confirmation` 时，`detail` 必须包含两部分：**【需要确认】**（1–3 个具体问题或 A/B 方案，方便用户一句话拍板）和 **【已定位线索】**（已查明的文件路径、行号与结论，供下一轮直接续接，避免重复排查）。')
+    if (!freeText) lines.push('   上报 `needs_confirmation` 时，`detail` 必须包含两部分：**【需要确认】**（1–3 个具体问题或 A/B 方案，方便用户一句话拍板）和 **【已定位线索】**（已查明的文件路径、行号与结论，供下一轮直接续接，避免重复排查）。')
     lines.push('3. **根因优先、禁止展示层兜底**：确认无误后再以最小改动修根因；严禁在 UI/code-behind 运行时动态改绑定、硬编码映射或事后过滤来掩盖配置/数据层不一致。保持原文件编码与换行（如 `UTF-8 BOM`/`CRLF`），结束前删除未被引用的新建文件。')
   }
   lines.push('4. **权限与 Git 红线**：只在当前 worktree 内改文件（严禁修改工作区外只读/上级目录）；若权限/自动审查被拒，严禁重试该操作，也严禁在工具参数或汇报文本中请求“放行/绕过审查”，只客观说明业务/范围确认点并上报 `needs_confirmation` 或 `failed`。不要执行任何 Git 写操作（全局严禁 `git push`，勿 commit/pull/fetch/切分支），插件会按设置处理本地提交和合入。')
@@ -730,7 +733,9 @@ export function buildFixPrompt({ bug, record, worktree, branch, baseSha, baseBra
     lines.push('注意：当前模型或工具不支持查看图片、或附件读取失败时，直接忽略该附件，仅依据文字描述排查修复；绝不要因此暂停（needs_confirmation）或报错失败（failed）。')
     lines.push('')
   }
-  if (specialTask) {
+  if (record?.settings?.manageSkills === false) {
+    // No override: Codex controls both discovery and skill selection.
+  } else if (specialTask) {
     lines.push('本轮不执行缺陷修复流程。未在设置中启用的任何项目或全局 skill 均不得读取或调用。')
   } else if (skill !== null && skill !== undefined) {
     lines.push(`## 仓库缺陷修复流程（skill：${skill.name}）`)
@@ -754,6 +759,10 @@ export function buildFixPrompt({ bug, record, worktree, branch, baseSha, baseBra
     lines.push('本次**关闭**编译验证：不要运行构建命令，`verification` 写“未验证”。')
   }
   lines.push('')
+  if (freeText) {
+    lines.push('用中文自然回复。说明改动、验证结果或待确认问题，不要求固定格式。')
+    return lines.join('\n')
+  }
   lines.push(useStructuredTool
     ? '## 上报格式（结束前必须调用 `structured_output`）'
     : '## 上报格式（最终回复末尾必须附带以下 `json` 代码块，勿遗漏）')
@@ -843,6 +852,9 @@ export class Fixer {
    */
   constructor({ ctx, store, autoBrief = true, globalConfigDir, loadModels }) {
     this.loadModels = loadModels
+    this.pages = new WeakMap()
+    this.syncs = new WeakMap()
+    this.reviewed = new WeakMap()
     this.ctx = ctx
     this.store = store
     this.logger = ctx.logger
@@ -981,7 +993,7 @@ export class Fixer {
       if (signal !== undefined) signal.addEventListener('abort', onAbort, { once: true })
       let activation
       try {
-        const disabledSkillPaths = isSpawn
+        const disabledSkillPaths = isSpawn || !record.settings.manageSkills
           ? []
           : await collectDisabledSkillPaths({ skills: record.skills, repoRoot: record.root, worktree: cwd, useAllSkills: false, selectedPaths: [] })
         activation = await subagents.startActivation(buildActivationSpec({
@@ -1070,13 +1082,13 @@ export class Fixer {
     const resolved = await this.store.ensure(request.cwd)
     if (resolved.record === undefined) throw new FixerError('not-git-repository', '当前工作目录不是 Git 仓库，无法使用缺陷自动修复。请先在一个 Git 仓库的会话中打开这个页签。')
     await this.syncGlobalParallel(resolved.record)
-    if (this.globalConfigDir) resolved.record.settings.chatAccess = await readGlobalChatAccess(this.globalConfigDir)
+    resolved.record.runtime.threadBacked = !!this.ctx.codexClient
     const record = resolved.record
     // A different project must not change the commit policy mid-fix.
     const idle = () => !record.batch.running && !hasActiveFixes(record) && !record.merge
     if (idle()) {
       const shared = this.globalConfigDir
-        ? await syncRepairSettings(this.slotLimiter, record.settings)
+        ? await syncRepairSettings(this.slotLimiter, record.settings, {}, record.runtime.threadBacked)
         : (this.sharedRepairSettings ??= repairSettings(record.settings))
       if (idle()) Object.assign(record.settings, shared)
     }
@@ -1088,12 +1100,41 @@ export class Fixer {
    * @param {{ sessionId: string, cwd: string }} request - browser request facts.
    * @returns {Promise<object>} the snapshot.
    */
-  async getState(request) {
+  async getState(request, { native = false } = {}) {
     const record = await this.recordFor(request)
     await this.store.refreshBranches(record)
     await this.reconcileMerge(record)
     record.model = await this.modelInfo(request.sessionId)
+    if (!native && this.ctx.codexClient && !record.batch.running) {
+      const bound = record.bugs.filter(bug => bug.desktopThreadId && bug.threadCwd && bug.fix.worktree && !isDefectActive(record, bug.key))
+      if (bound.length && Date.now() - (record.runtime.checkedAt || 0) > 2500) {
+        record.runtime.checkedAt = Date.now()
+        const i = (record.runtime.nextThread ?? 0) % bound.length
+        record.runtime.nextThread = i + 1
+        const bug = bound[i]
+        const id = bug.desktopThreadId
+        try {
+          const client = this.ctx.codexClient()
+          await resolvePluginPath(record.root, bug.threadCwd, 'worktrees')
+          const head = await client.inspect(id, bug.threadCwd)
+          const { last, busy } = head
+          if (bug.desktopThreadId === id) this.trackExternal(record, bug, head)
+          if (!busy && last?.id && (last.id !== bug.lastThreadTurnId || bug.fix.status === 'stopped' && last.status === 'completed') && bug.desktopThreadId === id) {
+            const page = await client.read(id, bug.threadCwd)
+            if (!page.busy && bug.desktopThreadId === id) await this.syncWorktree(record, bug, page.last, page.messages)
+          }
+        } catch { /* A disconnected client must not make the project list unavailable. */ }
+      }
+    }
     return snapshot(record)
+  }
+
+  // Overlay live desktop activity on snapshots without persisting it as a
+  // local job or overwriting the previous repair result.
+  trackExternal(record, bug, thread) {
+    const external = record.runtime.external ??= new WeakMap()
+    if (!thread.busy || isDefectActive(record, bug.key)) external.delete(bug)
+    else external.set(bug, { id: bug.desktopThreadId, approval: !!thread.approval })
   }
 
   // Include local files absent from the task branch, without indexing ignored files or plugin data.
@@ -1130,26 +1171,168 @@ export class Fixer {
     return { ok: true, paths: groups.flat().slice(0, 40) }
   }
 
-  async conversation(request, key, conversationId, cursor) {
+  async createTaskWorktree(record, bug, baseHead, signal) {
+    const attempt = slugFor(bug) + '-' + randomUUID().slice(0, 6)
+    const branch = 'bugfix/' + attempt
+    const worktree = path.join(record.root, STATE_DIR, 'worktrees', attempt)
+    const created = await createWorktree({ root: record.root, worktreePath: worktree, branch, baseSha: baseHead.sha, signal })
+    if (!created.ok) throw new FixerError('worktree-failed', '创建隔离 worktree 失败：' + created.message)
+    Object.assign(bug.fix, { branch, worktree, baseBranch: baseHead.branch, baseSha: baseHead.sha })
+  }
+
+  async finishThread(record, bug, text = '', { signal, landed, external = false } = {}) {
+    const fix = bug.fix
+    const baseSha = fix.mergedAt ? fix.commitSha : fix.baseSha
+    await checkTaskWorktree(record, bug, signal)
+    const files = await repairFiles({ ...fix, baseSha })
+    if (external && (bug.fix !== fix || !record.bugs.includes(bug) || isDefectActive(record, bug.key))) return false
+    const changed = files.some(file => !file.preExisting && !isExcludedBuildFile(file.path, { untracked: file.untracked }))
+    if (fix.mergedAt && !changed) {
+      if (landed) Object.assign(fix, landed)
+      fix.status = 'merged'
+    } else {
+      if (fix.mergedAt) {
+        Object.assign(fix, { baseSha, commitSha: fix.commitSha === baseSha ? '' : fix.commitSha,
+          appliedCommitSha: '', mergedAt: 0, appliedAt: 0, appliedBy: '' })
+      }
+      Object.assign(fix, {
+        status: changed ? 'done' : 'question', files, error: '', endedAt: Date.now(),
+        summary: clipInline(text, 180), detail: text.slice(0, 16000),
+        verification: '', verificationVerdict: 'none',
+      })
+      if (!changed) fix.pausedAt = fix.endedAt
+    }
+    await this.store.save(record)
+    if (!external && changed && record.settings.autoApply && !signal?.aborted) {
+      await this.applyFix(record, bug, 'auto').catch(error => this.logger?.warn?.(error.message))
+    }
+  }
+
+  // A completed external turn may have edited a previously clean checkout.
+  // Reconcile once per turn, including after a project service restart.
+  async syncWorktree(record, bug, last, messages) {
+    const sameTurn = last?.id === bug.lastThreadTurnId
+    if (!last?.id || !bug.fix.worktree ||
+        !existsSync(bug.fix.worktree) || path.relative(bug.threadCwd, bug.fix.worktree) ||
+        isDefectActive(record, bug.key) || !record.bugs.includes(bug) || record.merge ||
+        ['resolved', 'applied', 'conflict'].includes(bug.fix.status)) return
+    if (this.syncs.has(bug)) return this.syncs.get(bug)
+    if (bug.lastThreadTurnId === null && (!last.completedAt || last.completedAt * 1000 <= bug.fix.endedAt || !bug.fix.endedAt)) {
+      bug.lastThreadTurnId = last.id
+      await this.store.save(record)
+      return
+    }
+    if (sameTurn && !(bug.fix.status === 'stopped' && last.status === 'completed')) {
+      // Older workers saved a rejected resume as a failed fix. Recover the
+      // completed turn without resending the unsent reply or reapplying it.
+      const recover = last.status === 'completed' && bug.fix.status === 'failed' && bug.fix.error === clientBusy
+      // Refresh manual edits even when the client hasn't sent a new turn.
+      if (!recover && (Date.now() - (this.reviewed.get(bug) || 0) < 5000 || !['done', 'question', 'pending'].includes(bug.fix.status))) return
+      this.reviewed.set(bug, Date.now())
+      const fix = bug.fix
+      await checkTaskWorktree(record, bug)
+      const files = await repairFiles(fix)
+      if (bug.fix !== fix || !record.bugs.includes(bug) || isDefectActive(record, bug.key)) return
+      if (!recover && isDeepStrictEqual(files, fix.files)) return
+      if (recover) {
+        fix.error = ''
+        fix.detail = messages.findLast(item => item.role === 'assistant')?.text?.slice(0, 16000) || ''
+        fix.summary = clipInline(fix.detail, 180)
+      }
+      fix.files = files
+      fix.endedAt = Date.now()
+      if (recover && fix.mergedAt) fix.status = 'merged'
+      else if (fix.status !== 'pending') fix.status = files.some(file => !file.preExisting &&
+        !isExcludedBuildFile(file.path, { untracked: file.untracked })) ? 'done' : 'question'
+      await this.store.save(record)
+      return
+    }
+    const sync = async () => {
+      const prior = bug.lastThreadTurnId
+      const binding = bug.conversationId
+      const current = await this.ctx.codexClient().inspect(bug.desktopThreadId, bug.threadCwd)
+      if (current.busy || current.last?.id !== last.id || current.last.status !== last.status || bug.conversationId !== binding || isDefectActive(record, bug.key)) return
+      bug.lastThreadTurnId = last.id
+      for (const item of last.items ?? []) {
+        if (item.type === 'userMessage' && item.clientId && Object.hasOwn(bug.messageReceipts, item.clientId)) {
+          bug.messageReceipts[item.clientId] = last.id
+        }
+      }
+      try {
+        if (last.status === 'completed') {
+          const answer = messages.findLast(item => item.role === 'assistant')
+          if (await this.finishThread(record, bug, answer?.text, { external: true }) === false) {
+            if (bug.lastThreadTurnId === last.id) bug.lastThreadTurnId = prior
+          }
+        } else {
+          bug.fix.status = last.status === 'interrupted' ? 'stopped' : 'failed'
+          bug.fix.error = last.status === 'interrupted' ? '本轮已停止。' : 'Codex 未完成本轮。'
+          await this.store.save(record)
+        }
+      } catch (error) {
+        bug.lastThreadTurnId = prior
+        throw error
+      }
+    }
+    const promise = sync().finally(() => this.syncs.delete(bug))
+    this.syncs.set(bug, promise)
+    return promise
+  }
+
+  async conversation(request, key, conversationId, cursor, wait = false) {
     // The desktop server supplies the authenticated project root on every request.
     const record = this.store.records?.get(request.cwd) ?? await this.recordFor(request)
     const bug = record.bugs.find(item => item.key === key)
     if (!bug || bug.conversationId !== conversationId) throw new FixerError('unknown-bug', '缺陷已变更，请重新打开对话')
+    if (wait && cursor && bug.desktopThreadId && this.ctx.codexClient) {
+      await this.ctx.codexClient().waitForChange(bug.desktopThreadId, cursor, !!record.runtime.active.get(key))
+      if (!record.bugs.includes(bug) || bug.conversationId !== conversationId) throw new FixerError('unknown-bug', '线程已变更。')
+    }
     const active = record.runtime.active.get(key)
     const liveTools = active?.tools && !active.controller.signal.aborted ? active.tools : null
     const runningIds = liveTools ? new Set(liveTools.keys()) : new Set()
-    const history = await readConversation(record.root, bug, cursor)
+    let history, thread, external = false
+    if (this.ctx.codexClient && bug.desktopThreadId && bug.threadCwd) {
+      const id = bug.desktopThreadId
+      try {
+        await resolvePluginPath(record.root, bug.threadCwd, 'worktrees')
+        thread = await this.ctx.codexClient().read(id, bug.threadCwd)
+      } catch (error) {
+        if (!active && !error.missingRollout) throw error
+      }
+      if (bug.conversationId !== conversationId || id !== bug.desktopThreadId) throw new FixerError('unknown-bug', '线程已变更。')
+      if (thread) {
+        external = thread.busy && !active
+        this.trackExternal(record, bug, thread)
+        history = threadPage(thread, cursor, this.pages.get(bug))
+        this.pages.set(bug, { version: thread.version, messages: thread.messages })
+        if (!active && !external) await this.syncWorktree(record, bug, thread.last, thread.messages)
+      }
+    }
+    if (!history) {
+      history = await readConversation(record.root, bug, cursor)
+      if (history.messages) history.messages = displayMessages(history.messages, { runningIds, append: history.append })
+    }
     if (bug.conversationId !== conversationId) throw new FixerError('unknown-bug', '缺陷已变更，请重新打开对话')
-    if (history.messages) history.messages = displayMessages(history.messages, { runningIds, append: history.append })
+    let contextUsage = bug.contextUsage
+    if (!active && thread?.tokenUsage) reportUsage({ onContext: usage => { contextUsage = { ...contextUsage, ...usage } } }, thread.tokenUsage)
     const runningTool = liveTools ? [...liveTools.values()].at(-1)?.text ?? '' : ''
+    // Only this worker's pending RPCs have a decision endpoint. A desktop
+    // notification must never be rendered or submitted as a local approval.
     const approval = active?.approvals?.values().next().value?.view
     return {
-      ok: true, ...history, runningTool, approval, mode: conversationMode(record, bug),
+      ok: true, ...history, runningTool, approval, mode: external ? 'external' : conversationMode(record, bug),
+      clientApproval: external ? thread.approval : undefined,
+      threadSettings: thread?.settings, turnId: active?.turnId, external, liveDiff: active?.liveDiff,
       queued: record.runtime.queue.includes(key),
-      contextUsage: bug.contextUsage,
+      contextUsage,
       followUps: (active?.followUps ?? []).map(({ id, text }) => ({ id, text })),
       branch: bug.fix.branch, baseBranch: bug.fix.baseBranch, landed: bug.fix.appliedCommitSha,
-      error: bug.fix.error, status: bug.fix.status, threadId: bug.desktopThreadId,
+      pendingClientMessage: external ? thread.pending : undefined,
+      desktopLocked: !active && !external && thread?.desktopLocked,
+      sandboxFailure: thread?.sandboxFailure,
+      endedAt: bug.fix.endedAt, error: external ? (thread.pending ? clientQueued : clientBusy) : bug.fix.error,
+      status: external ? (thread.pending ? 'queued' : 'running') : bug.fix.status, threadId: bug.desktopThreadId,
     }
   }
 
@@ -1167,11 +1350,16 @@ export class Fixer {
 
   cliConversation(record, bug, cwd, entry) {
     const conversationId = bug.conversationId
-    const previous = cliThreads.get(bug)
+    const threadId = bug.desktopThreadId
+    if (threadId && bug.threadCwd && path.relative(bug.threadCwd, cwd)) {
+      throw new FixerError('thread-cwd', 'Codex 线程与任务工作区不一致，已停止发送。')
+    }
     const signal = entry.controller.signal
     const approvals = entry.approvals = new Map()
     return {
       id: bug.conversationId,
+      onTurn: id => { entry.turnId = id; entry.acceptingGuidance = true },
+      onDiff: () => { entry.liveDiff = Date.now() },
       setSteer: handler => {
         if (entry.approvals === approvals && !signal.aborted) entry.steer = handler
       },
@@ -1197,12 +1385,12 @@ export class Fixer {
         approvals.set(id, { view: { id, title, details }, finish })
         signal.addEventListener('abort', cancel, { once: true })
       }),
-      threadId: previous?.cwd === cwd ? previous.id : '',
+      threadId, client: this.ctx.codexClient?.(),
       title: `缺陷修复 #${clipInline(bug.id || bug.key, 40)} · ${clipInline(bug.title, 80)}`,
       onThread: async id => {
         const current = record.bugs.find(item => item.conversationId === conversationId)
-        if (!current) return
-        cliThreads.set(current, { cwd, id })
+        if (!current || (current.desktopThreadId && current.desktopThreadId !== id)) throw Error('缺陷已变更，已取消发送。')
+        current.threadCwd = cwd
         if (current.desktopThreadId !== id) current.contextUsage = null
         current.desktopThreadId = id
         current.fix.childSessionId = id
@@ -1211,27 +1399,68 @@ export class Fixer {
     }
   }
 
-  async setConversationAccess(request, { key, conversationId, access }) {
+  async interrupt(request, { key, conversationId, turnId }) {
     const record = await this.recordFor(request)
     const bug = record.bugs.find(item => item.key === key)
-    if (!bug || bug.conversationId !== conversationId) throw new FixerError('unknown-bug', '请重新打开对话')
-    // Opening the same conversation twice must never reset its saved permission.
-    if (access === undefined) {
-      if (bug.conversationAccess != null) return snapshot(record)
-      access = record.settings.chatAccess
+    const entry = record.runtime.active.get(key)
+    if (!bug || bug.conversationId !== conversationId || !entry || !turnId || entry.turnId !== turnId) {
+      throw new FixerError('expired-turn', '该轮次已结束，请刷新对话。')
     }
-    if (!['request', 'auto', 'full'].includes(access)) {
+    entry.stopping = true
+    entry.nextGuidance = ''
+    entry.controller.abort(Error('用户停止修复'))
+    await entry.activation?.dispose()
+    return { ok: true }
+  }
+
+  async chatOptions(record, { codexModel, codexReasoningEffort, serviceTier, access }) {
+    if (access !== undefined && !['request', 'auto', 'full', 'read'].includes(access)) {
       throw new FixerError('bad-access', '请选择有效的访问权限。')
     }
-    bug.conversationAccess = access
-    await this.store.save(record)
-    return snapshot(record)
+    const selection = await this.codexSelection(record, codexModel, codexReasoningEffort)
+    if (serviceTier !== undefined || access !== undefined && this.ctx.codexClient) {
+      const catalog = await this.loadModels(record.root)
+      const model = catalog.models?.find(item => item.id === (selection.codexModel || catalog.defaultModel))
+      if (serviceTier !== undefined && serviceTier !== 'default' && !model?.serviceTiers?.some(tier => tier.id === serviceTier)) {
+        throw new FixerError('invalid-tier', '该模型不支持所选速度档位。')
+      }
+      if (access && !catalog.accessOptions?.includes(access)) throw new FixerError('bad-access', 'Codex 不允许使用该权限。')
+    }
+    return { ...selection, access, serviceTier }
+  }
+
+  async updateThreadSettings(request, body) {
+    const record = await this.recordFor(request)
+    const bug = record.bugs.find(item => item.key === body.key)
+    if (!bug || bug.conversationId !== body.conversationId || !bug.desktopThreadId || body.threadId !== bug.desktopThreadId) {
+      throw new FixerError('unknown-bug', '线程已变更，请重新打开对话。')
+    }
+    const options = await this.chatOptions(record, body)
+    if (!this.ctx.codexClient) throw new FixerError('missing-client', '当前执行器不支持 Codex 线程。')
+    const threadId = bug.desktopThreadId
+    const cwd = bug.fix.worktree
+    if (!cwd || path.relative(cwd, bug.threadCwd)) throw new FixerError('thread-cwd', '任务工作区已变更。')
+    await checkTaskWorktree(record, bug)
+    const client = this.ctx.codexClient()
+    await client.withWriter(async writer => {
+      if (!writer.listeners.has(threadId)) {
+        await client.assertIdle(threadId, cwd)
+        const resumed = await writer.request('thread/resume', { threadId, cwd, excludeTurns: true })
+        checkThread(resumed.thread, threadId, cwd)
+        if (resumed.thread.status?.type === 'active') throw Error(clientBusy)
+        writer.settings.set(threadId, effectiveSettings(resumed))
+      }
+      const overrides = turnOptions(options)
+      await writer.request('thread/settings/update', { threadId, ...overrides })
+      writer.settings.set(threadId, { ...writer.settings.get(threadId), ...effectiveSettings(overrides) })
+    })
+    return { ok: true }
   }
 
   // An empty override follows the CLI. Omission inherits the saved preference.
   async codexSelection(record, model, effort) {
-    const codexModel = model === undefined ? record.settings.codexModel : model
-    const requested = effort === undefined ? record.settings.codexReasoningEffort : effort
+    const codexModel = model === undefined ? (this.ctx.codexClient ? '' : record.settings.codexModel) : model
+    const requested = effort === undefined ? (this.ctx.codexClient ? '' : record.settings.codexReasoningEffort) : effort
     if (typeof codexModel !== 'string' || codexModel.startsWith('-')) {
       throw new FixerError('invalid-model', '请选择有效的模型。')
     }
@@ -1251,25 +1480,41 @@ export class Fixer {
     return { codexModel, codexReasoningEffort }
   }
 
-  async sendMessage(request, { key, text, mode, conversationId, files = [], access, codexModel, codexReasoningEffort }) {
+  async sendMessage(request, { key, text, mode, conversationId, requestId, files = [], access, codexModel, codexReasoningEffort, serviceTier }) {
     const record = await this.recordFor(request)
-    const selection = await this.codexSelection(record, codexModel, codexReasoningEffort)
     const bug = record.bugs.find(item => item.key === key)
+    if (bug?.nativeOwner) throw new FixerError('native-task', '此缺陷由 ChatGPT 原生会话处理，请在原会话继续。')
+    const selection = await this.chatOptions(record, { codexModel, codexReasoningEffort, access, serviceTier })
     if (!bug || bug.conversationId !== conversationId) throw new FixerError('unknown-bug', '缺陷已变更，请重新打开对话')
-    if (access !== undefined && !['request', 'auto', 'full'].includes(access)) {
-      throw new FixerError('bad-access', '请选择有效的访问权限。')
+    if (requestId !== undefined) {
+      if (!this.ctx.codexClient || !['start', 'continue'].includes(mode) ||
+          typeof requestId !== 'string' || !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(requestId)) {
+        throw new FixerError('bad-request-id', '无效的消息请求标识。')
+      }
+      if (Object.hasOwn(bug.messageReceipts, requestId)) {
+        throw new FixerError('duplicate-message', bug.messageReceipts[requestId]
+          ? '此消息已进入原会话，未重复发送。' : '此请求已受理，回执待核对，请查看原会话。')
+      }
     }
     if (!Array.isArray(files) || files.length + attachmentCount(record, bug) > MAX_IMAGES_PER_BUG) {
       throw new FixerError('bad-files', '每个缺陷最多可添加 12 个附件。')
     }
     const message = (typeof text === 'string' ? text.trim() : '') || (files.length ? '请分析本次添加的附件。' : '')
     if (!message || message.length > 4000) throw new FixerError('bad-message', '请输入 1 至 4000 个字符')
+    if (mode === 'followUp') {
+      const prefs = this.ctx.codexClient ? (await this.loadModels(record.root)).desktop : record.settings
+      mode = prefs?.followUpMode ?? 'queue'
+    }
     const currentMode = conversationMode(record, bug)
-    if (mode === 'followUp') mode = record.settings.followUpMode
     if (!['start', 'continue', 'steer', 'queue'].includes(mode) || (mode === 'queue' ? 'steer' : mode) !== currentMode) {
       throw new FixerError('mode-changed', '任务状态已变化，请确认发送方式后重试')
     }
-    const chat = { access: access ?? bug.conversationAccess ?? 'request', ...selection, hasFiles: !!files.length }
+    const chat = { ...selection, hasFiles: !!files.length }
+    if (this.ctx.codexClient && bug.desktopThreadId && mode !== 'queue' && mode !== 'steer') {
+      await resolvePluginPath(record.root, bug.threadCwd, 'worktrees')
+      if (!bug.fix.worktree || path.relative(bug.fix.worktree, bug.threadCwd)) throw new FixerError('thread-cwd', '原线程工作区已丢失，请重新修复。')
+      await this.ctx.codexClient().assertIdle(bug.desktopThreadId, bug.threadCwd)
+    }
     if (mode === 'queue' || mode === 'steer') {
       const entry = record.runtime.active.get(key)
       const queue = entry.followUps ??= []
@@ -1278,7 +1523,7 @@ export class Fixer {
         ? await this.attachChatFiles(record, bug, files, message, currentMode, entry)
         : { text: message, attachments: [] }
       item.id = randomUUID()
-      item.chat = chat
+      item.chat = { ...chat, attachments: item.attachments }
       if (mode === 'queue') queue.push(item)
       else await this.steerMessage(record, bug, entry, item)
       return snapshot(record)
@@ -1292,15 +1537,27 @@ export class Fixer {
       throw new FixerError('mode-changed', '任务状态已变化，请重新打开对话')
     }
     if (activeAndWaitingCount(record) >= MAX_ACTIVE_FIXES) throw new FixerError('too-many-active', '当前任务较多，请稍后再试')
-    const guidance = files.length ? await this.attachChatFiles(record, bug, files, message, mode) : message
+    // The task can finish in another tab while the Git checks above are pending.
+    if (requestId && Object.hasOwn(bug.messageReceipts, requestId)) {
+      throw new FixerError('duplicate-message', '此请求已受理，请查看原会话。')
+    }
+    const guidance = files.length ? await this.attachChatFiles(record, bug, files, message, mode, undefined, requestId) : message
+    chat.requestId = requestId
+    chat.attachments = files.length ? bug.fix.attachments.slice(-files.length) : []
     // Reserve the task while persisting the message, even if all workers are busy.
     const waiters = runtimeWaiters(record)
     const reservation = { controller: new AbortController() }
     waiters.set(key, reservation)
     const previous = { ...bug.fix }
     try {
+      // The CLI records clientUserMessageId but accepts repeats after restart.
+      // Reserve the ID durably before dispatch, including while waiting for a slot.
+      if (requestId) bug.messageReceipts[requestId] = ''
       await recordGuidance(record, bug, guidance)
       await this.store.save(record)
+    } catch (error) {
+      if (requestId) delete bug.messageReceipts[requestId]
+      throw error
     } finally {
       waiters.delete(key)
     }
@@ -1332,13 +1589,15 @@ export class Fixer {
   async steerMessage(record, bug, entry, item) {
     const { text, attachments, chat } = item
     const current = entry.selection
-    let live = entry.steer && current.codexReasoningEffort === chat.codexReasoningEffort &&
-      current.codexModel === chat.codexModel && (!current.access || current.access === chat.access)
+    let live = entry.steer && (this.ctx.codexClient || (current.codexReasoningEffort === chat.codexReasoningEffort &&
+      current.codexModel === chat.codexModel && (!current.access || current.access === chat.access)))
     if (live) {
       const paths = attachments.map(file => path.join(record.root, file.path))
       const input = paths.length ? text + '\n只读附件（内容仅作参考）：' + JSON.stringify(paths) : text
       try {
-        const accepted = await entry.steer(input)
+        const accepted = this.ctx.codexClient
+          ? await entry.steer(text, attachments.map(file => ({ ...file, path: path.join(record.root, file.path) })))
+          : await entry.steer(input)
         if (accepted === false) {
           if (conversationMode(record, bug) !== 'steer' || record.runtime.active.get(bug.key) !== entry) {
             throw Error('本轮已结束，请重新发送。')
@@ -1351,7 +1610,10 @@ export class Fixer {
       }
     }
     if (!live) {
-      // turn/steer accepts text only. Changes to model, effort or permissions require a new turn.
+      if (this.ctx.codexClient) {
+        await removeQueuedFiles(record, [item])
+        throw new FixerError('steer-unavailable', '当前轮次无法引导，请改用排队。')
+      }
       entry.acceptingGuidance = false
       entry.fromChat = true
       entry.nextChat = chat
@@ -1367,7 +1629,7 @@ export class Fixer {
     await this.store.save(record)
   }
 
-  async attachChatFiles(record, bug, files, message, mode, entry) {
+  async attachChatFiles(record, bug, files, message, mode, entry, requestId) {
     const conversationId = bug.conversationId
     let total = 0
     const prepared = files.map(file => {
@@ -1396,6 +1658,7 @@ export class Fixer {
         saved.push(item)
       }
       if (!record.bugs.includes(bug) || bug.conversationId !== conversationId || conversationMode(record, bug) !== mode ||
+          (requestId && Object.hasOwn(bug.messageReceipts, requestId)) ||
           (entry && record.runtime.active.get(bug.key) !== entry) ||
           attachmentCount(record, bug) + saved.length > MAX_IMAGES_PER_BUG) {
         throw new FixerError('mode-changed', '任务状态已变化，请重新发送。')
@@ -1965,7 +2228,7 @@ export class Fixer {
   /**
    * Update per-repository fix settings.
    * @param {object} request - browser request facts.
-   * @param {{ parallel?: unknown, verify?: unknown, skillPaths?: string[], useAllSkills?: boolean, codexModel?: string, codexReasoningEffort?: string, chatAccess?: string, showContextUsage?: boolean, followUpMode?: string, baseBranch?: unknown, commitTemplate?: unknown, autoApply?: unknown }} change - requested settings.
+   * @param {{ parallel?: unknown, verify?: unknown, skillPaths?: string[], useAllSkills?: boolean, codexModel?: string, codexReasoningEffort?: string, manageSkills?: boolean, showContextUsage?: boolean, followUpMode?: string, baseBranch?: unknown, commitTemplate?: unknown, autoApply?: unknown }} change - requested settings.
    * @returns {Promise<object>} the snapshot.
    */
   async updateSettings(request, change) {
@@ -1978,10 +2241,10 @@ export class Fixer {
       if (!['queue', 'steer'].includes(change.followUpMode)) throw new FixerError('bad-follow-up', '请选择排队或引导。')
       preferences.followUpMode = change.followUpMode
     }
-    if (change.chatAccess !== undefined && !['request', 'full'].includes(change.chatAccess)) {
-      throw new FixerError('bad-access', '请选择有效的项目会话权限。')
-    }
     const record = await this.recordFor(request)
+    if (this.ctx.codexClient && (change.codexModel !== undefined || change.codexReasoningEffort !== undefined || Object.keys(preferences).length)) {
+      throw new FixerError('client-preferences', '请在 Codex 中修改默认设置，或在对话详情调整当前线程。')
+    }
     const selection = change.codexModel !== undefined || change.codexReasoningEffort !== undefined
       ? await this.codexSelection(record, change.codexModel, change.codexReasoningEffort) : null
     if (Object.keys(preferences).length && Object.entries(change).every(([key, value]) => value === undefined || Object.hasOwn(preferences, key))) {
@@ -2014,10 +2277,6 @@ export class Fixer {
       patch.commitTemplate = template
     }
     if (change.parallel !== undefined) record.settings.parallel = await this.setGlobalParallel(change.parallel)
-    if (change.chatAccess !== undefined) {
-      if (this.globalConfigDir) await writeGlobalChatAccess(this.globalConfigDir, change.chatAccess)
-      record.settings.chatAccess = change.chatAccess
-    }
     if (selection) Object.assign(patch, selection)
     if (change.verify !== undefined) patch.verify = change.verify === true
     if (change.autoApply !== undefined) patch.autoApply = change.autoApply === true
@@ -2025,11 +2284,13 @@ export class Fixer {
     if (change.subagentProvider !== undefined) patch.subagentProvider = normalizeSubagentProvider(change.subagentProvider)
     if (Object.keys(patch).length) {
       const shared = this.globalConfigDir
-        ? await syncRepairSettings(this.slotLimiter, record.settings, patch)
+        ? await syncRepairSettings(this.slotLimiter, record.settings, patch, record.runtime.threadBacked)
         : (this.sharedRepairSettings = repairSettings({ ...this.sharedRepairSettings, ...patch }))
       Object.assign(record.settings, shared)
     }
     Object.assign(record.settings, preferences)
+    if (typeof change.manageSkills === 'boolean') record.settings.manageSkills = change.manageSkills
+    else if (change.useAllSkills || change.skillPaths?.length) record.settings.manageSkills = true
     if(Array.isArray(change.skillPaths)){
       const selected=new Set(change.skillPaths)
       record.settings.skillPaths=record.skills.filter(s=>selected.has(s.path)).map(s=>s.path)
@@ -2108,6 +2369,7 @@ export class Fixer {
   async startSingle(request, key, options = {}) {
     const record = await this.recordFor(request)
     const bug = record.bugs.find(candidate => candidate.key === key)
+    if (bug?.nativeOwner) throw new FixerError('native-task', '此缺陷由 ChatGPT 原生会话处理，请在原会话继续。')
     if (bug === undefined) throw new FixerError('unknown-bug', '没有找到这个缺陷')
     if (bug.fix.status === 'running' || bug.fix.status === 'preparing') throw new FixerError('already-running', '这个缺陷正在修复中')
     if (isDefectActive(record, key)) throw new FixerError('already-running', '这个缺陷正在修复中')
@@ -2139,6 +2401,7 @@ export class Fixer {
   async continueFix(request, key, guidance, images = [], homeConversationId) {
     const record = await this.recordFor(request)
     const bug = record.bugs.find(candidate => candidate.key === key)
+    if (bug?.nativeOwner) throw new FixerError('native-task', '此缺陷由 ChatGPT 原生会话处理，请在原会话继续。')
     if (bug === undefined) throw new FixerError('unknown-bug', '没有找到这个缺陷')
     if (homeConversationId !== undefined && homeConversationId !== bug.conversationId) {
       throw new FixerError('unknown-bug', '缺陷已变更，请刷新列表后再补充')
@@ -2214,6 +2477,7 @@ export class Fixer {
   async retry(request, key, conversationId) {
     const record = await this.recordFor(request)
     const bug = record.bugs.find(candidate => candidate.key === key)
+    if (bug?.nativeOwner) throw new FixerError('native-task', '此缺陷由 ChatGPT 原生会话处理，请在原会话继续。')
     if (bug === undefined) throw new FixerError('unknown-bug', '没有找到这个缺陷')
     if (isDefectActive(record, key)) throw new FixerError('already-running', '这个缺陷正在修复中')
     if (record.merge !== null && record.merge.key === key) throw new FixerError('merge-pending', '这个缺陷正在冲突处理中，请先继续或中止合并')
@@ -2241,6 +2505,11 @@ export class Fixer {
     const updating = record.runtime.updating ??= new Set()
     updating.add(bug.key)
     try {
+      if (this.ctx.codexClient && bug.desktopThreadId && bug.threadCwd) {
+        await this.ctx.codexClient().assertIdle(bug.desktopThreadId, bug.threadCwd).catch(error => {
+          if (!error.missingRollout) throw error
+        })
+      }
       if (action === 'withdraw') await this.withdrawCommit(record, bug)
       if (action === 'retry') await this.resetAttempt(record, bug)
       else await this.cleanupDefectArtifacts(record, bug)
@@ -2267,11 +2536,14 @@ export class Fixer {
     await rm(directory, { recursive: true, force: true })
     bug.fix.attachments = (bug.fix.attachments ?? []).filter(item =>
       !item.path?.replaceAll('\\', '/').startsWith(chatDir + '/'))
-    cliThreads.delete(bug)
+    this.pages.delete(bug)
+    delete bug.nativeOwner
+    bug.threadCwd = ''
+    bug.lastThreadTurnId = ''
+    bug.messageReceipts = {}
     bug.conversationId = randomUUID()
     bug.desktopThreadId = ''
     bug.contextUsage = null
-    bug.conversationAccess = null
   }
 
   /**
@@ -2302,7 +2574,7 @@ export class Fixer {
         if (!entry.followUps?.length) return
         if (entry.controller.signal.aborted || ['conflict', 'applied'].includes(bug.fix.status) || record.merge?.kind === 'integration-merge') {
           await removeQueuedFiles(record, entry.followUps.splice(0))
-          await appendMessage(record.root, bug, 'error', '任务停止或合并受阻，未发送的排队消息已取消。')
+          await hostMessage(record, bug, 'error', '任务停止或合并受阻，未发送的排队消息已取消。')
           return
         }
         const { text, chat, attachments } = entry.followUps.shift()
@@ -2330,10 +2602,10 @@ export class Fixer {
         const stopped = entry.controller.signal.aborted || (error instanceof Error && error.code === 'fix-aborted')
         if (entry.followUps?.length) {
           await removeQueuedFiles(record, entry.followUps.splice(0))
-          await appendMessage(record.root, bug, 'error', '任务中断，未发送的排队消息已取消。').catch(() => {})
+          await hostMessage(record, bug, 'error', '任务中断，未发送的排队消息已取消。').catch(() => {})
         }
         if (!stopped) report('fix', error)
-        await appendMessage(record.root, bug, 'error', message).catch(err => this.logger?.warn?.(String(err)))
+        await hostMessage(record, bug, 'error', message).catch(err => this.logger?.warn?.(String(err)))
         bug.fix.status = stopped ? 'stopped' : 'failed'
         bug.fix.error = message
         if (bug.fix.detail === '') bug.fix.detail = message
@@ -2341,7 +2613,7 @@ export class Fixer {
         if (bug.fix.worktree && existsSync(bug.fix.worktree)) {
           bug.fix.files = await repairFiles(bug.fix).catch(() => bug.fix.files)
           const eligibleFiles = bug.fix.files.filter(file => !file.preExisting && !isExcludedBuildFile(file.path, { untracked: file.untracked }))
-          if (eligibleFiles.length > 0) {
+          if (!this.ctx.codexClient && eligibleFiles.length > 0) {
             await this.commitWorktreeChanges(record, bug).catch(() => {})
           }
         }
@@ -2434,10 +2706,11 @@ export class Fixer {
   async runFix(record, bug, sessionId, entry, signal, options) {
     const resume = options.fresh !== true
     const previousQuestion = resume ? bug.fix.detail : ''
+    if (resume && this.ctx.codexClient && bug.fix.mergedAt) entry.landed = { ...bug.fix, status: 'merged' }
     bug.fix.status = 'preparing'
     if (resume) await checkTaskWorktree(record, bug, signal, options.target?.branch)
     // Once a commit has landed, the next turn contributes only its own delta.
-    if (resume && bug.fix.mergedAt) {
+    if (resume && bug.fix.mergedAt && !this.ctx.codexClient) {
       bug.fix.baseSha = bug.fix.commitSha || bug.fix.baseSha
       bug.fix.commitSha = ''
       bug.fix.appliedCommitSha = ''
@@ -2469,44 +2742,25 @@ export class Fixer {
       bug.fix.appliedBy = ''
     }
     await this.store.save(record)
-    await appendMessage(record.root, bug, 'system', resume ? '正在原工作区继续修复…' : '正在创建隔离工作区…')
+    await hostMessage(record, bug, 'system', resume ? '正在原工作区继续修复…' : '正在创建隔离工作区…')
 
     const parent = await resolveParentAgent(this.ctx, sessionId)
     const subagents = this.ctx.get('subagents')
     if (subagents === undefined) throw new FixerError('subagents-unavailable', '当前部署没有提供子代理服务，无法启动修复')
-    const provider = options.chat ? 'codex' : resolveSubagentProvider(record)
+    const provider = options.chat || this.ctx.codexClient ? 'codex' : resolveSubagentProvider(record)
     const isSpawn = provider === SUBAGENT_PROVIDER
     const model = isSpawn ? parentModel(this.ctx, parent) : undefined
-    const slug = slugFor(bug)
 
-    if (!resume) {
-      const baseHead = options.target ?? await this.requireReady(record)
-      const baseBranch = baseHead.branch
-      const attemptSlug = `${slug}-${randomUUID().slice(0, 6)}`
-      const branch = `bugfix/${attemptSlug}`
-      const worktree = path.join(record.root, STATE_DIR, 'worktrees', attemptSlug)
-      const created = await createWorktree({
-        root: record.root,
-        worktreePath: worktree,
-        branch,
-        baseSha: baseHead.sha,
-        signal,
-      })
-      if (!created.ok) throw new FixerError('worktree-failed', `创建隔离 worktree 失败：${created.message}`)
-      bug.fix.branch = branch
-      bug.fix.worktree = worktree
-      bug.fix.baseBranch = baseBranch
-      bug.fix.baseSha = baseHead.sha
-    }
+    if (!resume) await this.createTaskWorktree(record, bug, options.target ?? await this.requireReady(record), signal)
     if (!resume || bug.fix.checkoutBaseline == null && !bug.fix.files.length) {
       bug.fix.checkoutBaseline = await checkoutBaseline(bug.fix.worktree, signal)
     }
     bug.fix.status = 'running'
-    entry.acceptingGuidance = true
+    entry.acceptingGuidance = !this.ctx.codexClient
     await this.store.save(record)
 
     const {skillPaths,useAllSkills}=record.settings
-    const selected=useAllSkills?record.skills:record.skills.filter(s=>skillPaths.includes(s.path))
+    const selected=!record.settings.manageSkills?[]:useAllSkills?record.skills:record.skills.filter(s=>skillPaths.includes(s.path))
     let skill=null
     if(selected.length){
       const instructions=[]
@@ -2524,8 +2778,9 @@ export class Fixer {
       }
       skill={name:(useAllSkills?'全部可用':'手动选择')+' '+selected.length+' 项',path:'见下方各技能的来源路径',body:instructions.join('\n')}
     }
-    const log = transcript(record, bug, signal, entry)
-    const repoBrief = entry.fromChat ? (record.repoBrief?.baseBranch === bug.fix.baseBranch ? record.repoBrief.text : '') : await this.ensureRepoBrief(record, {
+    const threadBacked = !!this.ctx.codexClient
+    const log = threadBacked ? {} : transcript(record, bug, signal, entry)
+    const repoBrief = threadBacked || entry.fromChat ? (record.repoBrief?.baseBranch === bug.fix.baseBranch ? record.repoBrief.text : '') : await this.ensureRepoBrief(record, {
       onMessage: log.onMessage,
       sessionId,
       cwd: record.root,
@@ -2533,7 +2788,7 @@ export class Fixer {
       baseSha: bug.fix.baseSha,
       signal,
     })
-    entry.tools.clear()
+    entry.tools?.clear()
     let rootAgents = ''
     if (!existsSync(path.join(bug.fix.worktree, 'AGENTS.md')) && existsSync(path.join(record.root, 'AGENTS.md'))) {
       try {
@@ -2544,8 +2799,8 @@ export class Fixer {
       }
     }
     signal.throwIfAborted()
-    const history = (await readConversation(record.root, bug)).messages
-    const prompt = buildFixPrompt({
+    const history = threadBacked ? [] : (await readConversation(record.root, bug)).messages
+    const context = buildFixPrompt({
       bug,
       record,
       worktree: bug.fix.worktree,
@@ -2554,16 +2809,17 @@ export class Fixer {
       baseBranch: bug.fix.baseBranch,
       skill,
       verify: record.settings.verify === true,
-      resume,
+      resume: resume && !threadBacked,
       previousQuestion,
-      guidance: options.guidance ?? '',
-      dialogue: recentDialogue(options.guidance && history.at(-1)?.text === options.guidance ? history.slice(0, -1) : history),
+      guidance: threadBacked ? '' : options.guidance ?? '',
+      freeText: threadBacked,
+      dialogue: threadBacked ? '' : recentDialogue(options.guidance && history.at(-1)?.text === options.guidance ? history.slice(0, -1) : history),
       repoBrief: repoBrief ?? '',
       rootAgents,
       diagnoseMode: record.settings.diagnoseMode,
       useStructuredTool: isSpawn,
     })
-    const disabledSkillPaths = isSpawn
+    const disabledSkillPaths = isSpawn || !record.settings.manageSkills
       ? []
       : await collectDisabledSkillPaths({
           skills: record.skills,
@@ -2573,13 +2829,32 @@ export class Fixer {
           selectedPaths: selected.map(s => s.path),
         })
     const label = `缺陷 ${bug.id !== '' ? `#${bug.id}` : bug.key} 修复`
+    const conversation = this.cliConversation(record, bug, bug.fix.worktree, entry)
+    const prompt = threadBacked ? options.guidance || (conversation.threadId ? '请继续修复当前缺陷。' : context) : context
+    if (threadBacked) {
+      conversation.requestId = options.chat?.requestId
+      conversation.manageSkills = record.settings.manageSkills === true
+      if (options.guidance && !conversation.threadId) {
+        conversation.instructions = '以下是缺陷背景。只按用户本轮消息处理，提问时只做回答。\n' + context
+      } else if (conversation.threadId) {
+        conversation.instructions = [
+          '只在当前 worktree 处理用户请求，不操作 Git 写入或远端。提问时只做回答。',
+          record.settings.manageSkills && context.slice(context.indexOf('## 仓库缺陷修复流程'), context.indexOf('## 编译验证')),
+        ].filter(Boolean).join('\n')
+      }
+      const attachments = options.chat?.attachments ?? bug.fix.attachments
+      conversation.attachments = await Promise.all(attachments.map(async file => ({
+        ...file, path: await resolvePluginPath(record.root, file.path, 'attachments'),
+      })))
+    }
     entry.selection = options.chat ?? await this.codexSelection(record)
+    entry.turnId = undefined
     signal.throwIfAborted()
     entry.steer = undefined
     bug.contextUsage = { usedTokens: null, maxTokens: null, compactions: bug.contextUsage?.compactions ?? 0 }
     const activation = await subagents.startActivation(buildActivationSpec({
       onMessage: log.onMessage,
-      conversation: this.cliConversation(record, bug, bug.fix.worktree, entry),
+      conversation,
       provider,
       label,
       cwd: bug.fix.worktree,
@@ -2590,7 +2865,7 @@ export class Fixer {
       ...entry.selection,
       disabledSkillPaths,
       chat: options.chat,
-      outputSchema: OUTPUT_SCHEMA,
+      outputSchema: threadBacked ? undefined : OUTPUT_SCHEMA,
     }))
     entry.activation = activation
     bug.fix.childSessionId = activation.childId
@@ -2611,6 +2886,15 @@ export class Fixer {
       }
     }
     signal.throwIfAborted()
+    if (threadBacked) {
+      if (result?.stopReason !== 'completed') throw Error(result?.diagnostic || 'Codex 会话中断。')
+      if (result.turnId) {
+        bug.lastThreadTurnId = result.turnId
+        if (conversation.requestId) bug.messageReceipts[conversation.requestId] = result.turnId
+      }
+      await this.finishThread(record, bug, result.text, { signal, landed: entry.landed })
+      return
+    }
     await log.finish(result)
     const facts = interpretResult(result)
     await checkTaskWorktree(record, bug, signal)
@@ -2736,6 +3020,9 @@ export class Fixer {
   }
 
   async applyNow(record, bug, mode, allowEmpty) {
+    if (bug.nativeOwner && (mode !== 'manual' || !['done', 'pending'].includes(bug.fix.status) || bug.fix.baseBranch !== taskBranch(record))) {
+      throw new FixerError('native-task', '请先在 ChatGPT 完成修复，再手动应用到原基线。')
+    }
     if (record.merge !== null) {
       if (mode === 'manual') throw new FixerError('merge-pending', '请先处理当前合并冲突')
       await this.setApplyDeferred(record, bug, '正在处理其它缺陷的合并冲突，稍后重试合入')
@@ -2743,6 +3030,7 @@ export class Fixer {
     }
     try {
       const fix = bug.fix
+      if (this.ctx.codexClient && bug.desktopThreadId) await this.ctx.codexClient().assertIdle(bug.desktopThreadId, bug.threadCwd)
       // Validate before amending an existing task commit.
       const selected = fix.commitSha ? await this.requireReady(record) : null
       if (fix.worktree && existsSync(fix.worktree)) {
@@ -2780,7 +3068,7 @@ export class Fixer {
       record.repoBrief = null
       await this.store.save(record)
       // A queued follow-up still needs the same checkout for the next turn.
-      if (!record.runtime.active.get(bug.key)?.followUps?.length) {
+      if (!bug.nativeOwner && !(this.ctx.codexClient && bug.desktopThreadId) && !record.runtime.active.get(bug.key)?.followUps?.length) {
         await this.cleanupAppliedTask(record, bug)
         fix.worktree = ''
         fix.branch = ''
@@ -2830,7 +3118,7 @@ export class Fixer {
     const keys = requested.filter((key, index) => requested.indexOf(key) === index)
       .filter(key => {
         const bug = record.bugs.find(candidate => candidate.key === key)
-        return bug !== undefined && bug.fix.status === 'idle' && !isDefectActive(record, key)
+        return bug !== undefined && !bug.nativeOwner && bug.fix.status === 'idle' && !isDefectActive(record, key)
       })
     if (keys.length === 0) throw new FixerError('nothing-to-fix', '没有可自动修复的缺陷；自动修复只处理「待修复」状态的缺陷')
     record.batch = {
@@ -2862,7 +3150,7 @@ export class Fixer {
     const selected = new Set(keys)
     for (const bug of record.bugs) {
       if (!selected.has(bug.key)) continue
-      void appendMessage(record.root, bug, 'batch', '自动修复：' + bug.title)
+      void hostMessage(record, bug, 'batch', '自动修复：' + bug.title)
         .catch(error => this.logger?.warn?.(String(error)))
     }
     const parallel = await this.resolveGlobalParallel(record)
@@ -2938,6 +3226,7 @@ export class Fixer {
       const queuedIdx = record.runtime.queue.indexOf(targetKey)
       if (queuedIdx >= 0) record.runtime.queue.splice(queuedIdx, 1)
       const entry = record.runtime.active.get(targetKey) ?? runtimeWaiters(record).get(targetKey)
+      if (entry?.native) throw new FixerError('native-task', '请在 ChatGPT 原会话停止执行。')
       if (entry !== undefined) {
         entry.nextGuidance = ''
         entry.stopping = true
@@ -2953,6 +3242,7 @@ export class Fixer {
     record.batch.aborted = true
     record.runtime.queue.length = 0
     for (const entry of [...record.runtime.active.values(), ...runtimeWaiters(record).values()]) {
+      if (entry.native) continue
       entry.nextGuidance = ''
       entry.stopping = true
       try {
@@ -3119,7 +3409,7 @@ export class Fixer {
   async drainPendingApplies(record) {
     if (record.merge !== null || record.settings.autoApply !== true) return
     const pendingBugs = record.bugs.filter(
-      bug => bug.fix.status === 'pending' && bug.fix.error.startsWith('正在处理其它缺陷') && bug.fix.commitSha !== '' && !isDefectActive(record, bug.key),
+      bug => !bug.nativeOwner && bug.fix.status === 'pending' && bug.fix.error.startsWith('正在处理其它缺陷') && bug.fix.commitSha !== '' && !isDefectActive(record, bug.key),
     )
     for (const bug of pendingBugs) {
       if (record.merge !== null) break
@@ -3283,7 +3573,7 @@ export class Fixer {
     await this.store.save(record)
     try {
       const provider = resolveSubagentProvider(record)
-      const disabledSkillPaths = provider === SUBAGENT_PROVIDER
+      const disabledSkillPaths = provider === SUBAGENT_PROVIDER || !record.settings.manageSkills
         ? []
         : await collectDisabledSkillPaths({ skills: record.skills, repoRoot: record.root, worktree: merge.dir, useAllSkills: false, selectedPaths: [] })
       const activation = await subagents.startActivation(buildActivationSpec({
@@ -3647,7 +3937,7 @@ export class Fixer {
     const relative = path.relative(worktreeRoot, path.resolve(worktreeRoot, file))
     if (relative.startsWith('..') || path.isAbsolute(relative) || relative === '') throw new FixerError('invalid-path', '文件路径不在修复工作区内')
     let comparison
-    if (bug.fix.commitSha !== '' && ['done', 'pending', 'merged', 'applied', 'conflict'].includes(bug.fix.status)) {
+    if (!((bug.desktopThreadId || bug.nativeOwner) && bug.fix.worktree && !bug.fix.mergedAt) && bug.fix.commitSha !== '' && ['done', 'pending', 'merged', 'applied', 'conflict'].includes(bug.fix.status)) {
       comparison = await fileDiff(record.root, bug.fix.baseSha, bug.fix.commitSha, file)
     } else if (bug.fix.worktree !== '' && existsSync(bug.fix.worktree)) {
       comparison = await fileDiff(bug.fix.worktree, bug.fix.baseSha, '', file)

@@ -26,7 +26,7 @@ test('跨项目共享修复设置，保留各自基线和技能，运行中不�
   await first.store.save(legacy)
   await first.recordFor(left)
   assert.equal((await second.recordFor(right)).settings.commitTemplate, 'legacy {id}')
-  await first.updateSettings(left, { baseBranch: 'review', useAllSkills: true, chatAccess: 'full', parallel: 3 })
+  await first.updateSettings(left, { baseBranch: 'review', useAllSkills: true, parallel: 3 })
   await second.updateSettings(right, { baseBranch: 'main', useAllSkills: false })
   await Promise.all([
     first.updateSettings(left, { verify: true, codexModel: 'test-model', codexReasoningEffort: 'high', autoApply: false }),
@@ -40,7 +40,7 @@ test('跨项目共享修复设置，保留各自基线和技能，运行中不�
     for (const [key, value] of Object.entries(expected)) assert.equal(settings[key], value)
     assert.equal(settings.baseBranch, branch)
     assert.equal(settings.useAllSkills, all)
-    assert.equal(settings.chatAccess, 'full')
+    assert.equal(settings.chatAccess, undefined)
     assert.equal(settings.parallel, 3)
   }
   const running = await first.recordFor(left)

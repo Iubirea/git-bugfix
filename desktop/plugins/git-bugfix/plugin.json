@@ -1,16 +1,16 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "git-bugfix",
-  "version": "0.4.4",
-  "description": "导入 Excel、CSV、附件或文字缺陷，用 Codex 在独立 Git 工作区逐条修复并审阅差异。",
+  "version": "0.5.2",
+  "description": "在 ChatGPT 原生会话中逐条修复缺陷，在独立 Git 工作区测试并审阅差异。",
   "license": "MIT",
   "extensions": {
     "com.openai": {
       "requires_local_executor": true,
       "interface": {
         "displayName": "Git 缺陷修复台",
-        "shortDescription": "导入 Excel、CSV、附件或文字缺陷，用 Codex 在独立 Git 工作区逐条修复并审阅差异。",
-        "longDescription": "打开本地工作台，管理缺陷、补充截图、批量修复并检查变更。使用本机 Codex CLI 和 Git，最终合并由你决定。",
+        "shortDescription": "在 ChatGPT 原生会话中逐条修复缺陷，在独立 Git 工作区测试并审阅差异。",
+        "longDescription": "在 ChatGPT 中导入缺陷、管理附件并修复代码。每个缺陷使用独立工作区，在本地工作台复核后手动应用。",
         "category": "Developer Tools",
         "capabilities": [
           "Read",

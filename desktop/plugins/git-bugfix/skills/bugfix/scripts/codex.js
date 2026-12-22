@@ -8,6 +8,7 @@ import {randomUUID} from 'node:crypto'
 import {createInterface} from 'node:readline'
 import {runApi,apiConfig} from './lib/openai.js'
 import {modelReasoning,normalizeEffort} from './lib/reasoning.js'
+import {CodexSessionClient,accessPolicies,effectiveSettings} from './lib/codex-client.js'
 import {runInteractive} from './lib/interactive.js'
 import {reportUsage} from './lib/context.js'
 
@@ -56,66 +57,68 @@ export function checkLogin() {
   return exe
 }
 
-// Ask the same CLI as "exec". Expose only public model metadata and reasoning defaults.
-export async function listCodexModels(cwd){
-  const result=await cliModels(cwd).catch(error=>({error:error.message}))
-  if(!result.error) return result
-  const config=await apiConfig().catch(()=>null)
-  if(!config) return result
-  const id=config.model
-  return {models:[{id,name:id}],defaultModel:id,api:true}
+export function createSessionClient(cwd){
+  const bin=codexBin()
+  return new CodexSessionClient({bin,env:cliEnv(bin),cwd})
 }
 
-async function cliModels(cwd){
-  const bin=codexBin()
-  const child=spawn(bin,['app-server','--listen','stdio://'],{
-    cwd,env:cliEnv(bin),windowsHide:true,stdio:['pipe','pipe','ignore'],timeout:15000,
-  })
-  const lines=createInterface({input:child.stdout,crlfDelay:Infinity})
-  const replies=lines[Symbol.asyncIterator]()
-  child.once('error',()=>lines.close())
-  child.stdin.on('error',()=>lines.close())
-  let id=0
-  async function request(method,params){
-    child.stdin.write(JSON.stringify({id:++id,method,params})+'\n')
-    while(true){
-      const {value,done}=await replies.next()
-      if(done) throw Error()
-      const message=JSON.parse(value)
-      if(message.id!==id) continue
-      if(message.error) throw Error()
-      return message.result
-    }
-  }
+// Only whitelisted, public metadata may reach the web UI.
+export async function listCodexModels(cwd,session){
+  let client
   try {
-    await request('initialize',{clientInfo:{name:'git_bugfix',version:'0.4.4'}})
-    child.stdin.write('{"method":"initialized"}\n')
-    const {account,requiresOpenaiAuth}=await request('account/read',{})
+    client=session ?? createSessionClient(cwd)
+    const {account,requiresOpenaiAuth}=await client.request('account/read')
     if(requiresOpenaiAuth && !account) return {error:'Codex CLI 未登录，请执行 codex login 后刷新。'}
-    // config/read resolves config.toml and the active CLI profile.
-    const {config}=await request('config/read',{})
-    const defaultReasoningEffort=normalizeEffort(config?.model_reasoning_effort ?? config?.modelReasoningEffort)
+    const [{config={},layers},{requirements},profiles,items]=await Promise.all([
+      client.request('config/read',{cwd,includeLayers:true}),
+      client.request('configRequirements/read').catch(error=>{if(error.rpcCode!==-32601)throw error;return {}}),
+      client.request('permissionProfile/list',{cwd}).catch(error=>{if(error.rpcCode!==-32601)throw error;return {}}),
+      client.pages('model/list',{includeHidden:false}),
+    ])
     const models=new Map()
-    let cursor,defaultModel=config?.model
-    do {
-      const page=await request('model/list',{includeHidden:false,cursor})
-      for(const item of page.data){
-        const slug=item.model || item.id
-        if(item.hidden || typeof slug!=='string' || !slug || slug.startsWith('-')) continue
-        models.set(slug,{id:slug,name:typeof item.displayName==='string' && item.displayName || slug,...modelReasoning(item)})
-        if(item.isDefault && !defaultModel) defaultModel=slug
+    let defaultModel=config.model
+    for(const item of items){
+      const slug=item.model || item.id
+      if(item.hidden || typeof slug!=='string' || !slug || slug.startsWith('-')) continue
+      const reasoning=modelReasoning(item)
+      const descriptions={}
+      for(const level of item.supportedReasoningEfforts ?? []){
+        if(normalizeEffort(level?.reasoningEffort) && typeof level.description==='string') descriptions[level.reasoningEffort]=level.description
       }
-      cursor=page.nextCursor
-    } while(cursor)
+      const serviceTiers=(item.serviceTiers??[]).filter(tier=>typeof tier.id==='string' && tier.id!=='default')
+        .map(({id,name,description})=>({id,name,description}))
+      models.set(slug,{id:slug,name:typeof item.displayName==='string' && item.displayName || slug,...reasoning,
+        description:item.description,effortDescriptions:descriptions,serviceTiers})
+      if(item.isDefault && !defaultModel) defaultModel=slug
+    }
     if(!models.size) return {error:'Codex CLI 没有返回可选模型，请检查登录和模型配置。'}
-    return {models:[...models.values()],defaultModel:typeof defaultModel==='string'?defaultModel:'',
-      ...(defaultReasoningEffort?{defaultReasoningEffort}:{})}
-  } catch {
-    return {error:'无法加载 Codex 模型，请检查 CLI 版本、登录和 config.toml 后刷新。'}
+    const allowed=(values,value)=>!values || values.includes(value)
+    const accessOptions=Object.keys(accessPolicies).filter(key=>{
+      const {sandbox,approvalPolicy,approvalsReviewer}=accessPolicies[key]
+      const profile=sandbox==='workspace-write'?':workspace':':'+sandbox
+      return (!profiles.data || profiles.data.some(item=>item.id===profile && item.allowed)) &&
+        requirements?.allowedPermissionProfiles?.[profile]!==false &&
+        allowed(requirements?.allowedSandboxModes,sandbox) && allowed(requirements?.allowedApprovalPolicies,approvalPolicy) &&
+        allowed(requirements?.allowedApprovalsReviewers,approvalsReviewer)
+    })
+    // Only expose the two editable fields, never raw configuration layers.
+    const user=layers?.find(layer=>layer.name?.type==='user' && !layer.name.profile && !layer.disabledReason)
+    const userDefaults=session && !session.socket && user?.version && user.name.file && session.env?.CODEX_HOME &&
+      !path.relative(path.join(session.env.CODEX_HOME,'config.toml'),user.name.file)
+      ? {version:user.version,model:typeof user.config?.model==='string'?user.config.model:'',
+        effort:normalizeEffort(user.config?.model_reasoning_effort)} : undefined
+    const desktop=config.desktop??{}
+    return {models:[...models.values()],defaultModel:defaultModel||models.keys().next().value,
+      defaultReasoningEffort:normalizeEffort(config.model_reasoning_effort??config.modelReasoningEffort),
+      defaults:effectiveSettings(config),userDefaults,accessOptions,
+      desktop:{showContextUsage:desktop['show-context-window-usage']!==false,followUpMode:desktop.followUpQueueMode==='steer'?'steer':'queue',
+        conversationDetailMode:desktop.conversationDetailMode}}
+  } catch(error) {
+    const config=await apiConfig().catch(()=>null)
+    if(!session && config) return {models:[{id:config.model,name:config.model}],defaultModel:config.model,api:true}
+    return {error:error.message || '无法加载 Codex 模型，请检查 CLI 版本、登录和配置后刷新。'}
   } finally {
-    lines.close()
-    child.stdin.end()
-    if(child.exitCode===null) child.kill()
+    if(!session) client?.close()
   }
 }
 
@@ -161,7 +164,12 @@ function stepMeta(item,completed){
   }
 }
 
-async function run({cwd,prompt,outputSchema,onMessage,codexModel,codexReasoningEffort,conversation,access,hasChatFiles,disabledSkillPaths},signal) {
+async function run({cwd,prompt,outputSchema,onMessage,codexModel,codexReasoningEffort,conversation,access,hasChatFiles,disabledSkillPaths,serviceTier},signal) {
+  if(conversation?.client){
+    const result=await runInteractive({cwd,signal,conversation,access,codexModel,codexReasoningEffort,serviceTier,
+      disabledSkillPaths,input:prompt.map(block=>block.text).join('\n')})
+    return {stopReason:'completed',...result}
+  }
   const brief=!!outputSchema.properties.brief
   const chat=!!outputSchema.properties.reply
   const schema={...outputSchema,required:Object.keys(outputSchema.properties)}

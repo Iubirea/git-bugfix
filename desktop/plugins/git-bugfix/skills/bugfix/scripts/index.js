@@ -12,6 +12,7 @@ import {report} from './lib/errors.js'
  */
 
 import { Fixer, FixerError } from './lib/fixer.js'
+import { nativeTask } from './lib/native.js'
 import { RepoStore } from './lib/state.js'
 import { listCodexModels } from './codex.js'
 
@@ -103,15 +104,17 @@ export function apply(ctx) {
     }), `git-bugfix: route ${path}`)
   }
 
-  route('/api/git-bugfix/state', 'GET', 'none', async ({ facts }) => ({ ok: true, state: await fixer.getState(facts) }))
+  route('/api/git-bugfix/state', 'GET', 'none', async ({ facts, params }) => ({ ok: true, state: await fixer.getState(facts, { native: params.get('native') === '1' }) }))
+  route('/api/git-bugfix/native', 'POST', 'json', async ({ facts, body }) =>
+    nativeTask(fixer, facts, body ?? {}))
 
   // Settings and the conversation composer share a single authoritative catalog.
   const catalogs = new Map()
   function loadModels(cwd, refresh = false) {
     const cached = catalogs.get(cwd)
-    if (cached && (!refresh || cached.loading)) return cached.result
-    const entry = { loading: true }
-    entry.result = listCodexModels(cwd).then(result => {
+    if (cached && (cached.loading || !refresh && Date.now() - cached.time < 15000)) return cached.result
+    const entry = { loading: true, time: Date.now() }
+    entry.result = listCodexModels(cwd, ctx.codexClient?.()).then(result => {
       entry.loading = false
       if (result.error) catalogs.delete(cwd)
       return result
@@ -124,11 +127,45 @@ export function apply(ctx) {
     return { ok: !result.error, ...result }
   })
 
+  route('/api/git-bugfix/codex-defaults', 'POST', 'json', async ({ facts, body }) => {
+    const client = ctx.codexClient?.()
+    const { version, model, effort } = body ?? {}
+    if (!client || client.socket || !version || Object.keys(body).some(key => !['version', 'model', 'effort'].includes(key))) {
+      throw new FixerError('invalid-defaults', '只能调整本机 Codex 用户配置中的模型和思考强度。')
+    }
+    const catalog = await loadModels(facts.cwd, true)
+    if (!catalog.userDefaults) throw new FixerError('config-unavailable', '无法核对本机用户配置，已取消写入。')
+    const conflict = () => new FixerError('config-conflict', '本机配置已变化，请核对最新值后再保存。')
+    if (catalog.userDefaults.version !== version) throw conflict()
+    if (!catalog.models.find(item => item.id === model)?.supportedReasoningEfforts?.includes(effort)) {
+      throw new FixerError('invalid-defaults', '请选择本机支持的模型和思考强度。')
+    }
+    let written
+    try {
+      written = await client.request('config/batchWrite', {
+        expectedVersion: version, edits: [
+          { keyPath: 'model', value: model, mergeStrategy: 'replace' },
+          { keyPath: 'model_reasoning_effort', value: effort, mergeStrategy: 'replace' },
+        ],
+      })
+    } catch (error) {
+      if (error.configConflict) throw conflict()
+      throw new FixerError('config-unconfirmed', '未确认写入结果，请刷新并核对本机值。')
+    } finally { catalogs.clear() }
+    const after = await loadModels(facts.cwd, true)
+    const user = after.userDefaults
+    if (!user || user.version !== written?.version || user.model !== model || user.effort !== effort) {
+      throw new FixerError('config-unconfirmed', '写入后未能核对本机值，请刷新配置。')
+    }
+    return { ok: true, catalog: after, effective: written.status === 'ok' &&
+      after.defaults?.model === model && after.defaults?.effort === effort }
+  })
+
   route('/api/git-bugfix/mentions', 'GET', 'none', async ({ facts, params }) =>
     fixer.mentions(facts, params.get('key'), params.get('conversationId'), params.get('q') || ''))
 
   route('/api/git-bugfix/conversation', 'GET', 'none', async ({ facts, params }) =>
-    fixer.conversation(facts, params.get('key'), params.get('conversationId'), params.get('cursor')))
+    fixer.conversation(facts, params.get('key'), params.get('conversationId'), params.get('cursor'), params.get('wait') === '1'))
 
   route('/api/git-bugfix/message', 'POST', 'json', async ({ facts, body }) => {
     return { ok: true, state: await fixer.sendMessage(facts, body ?? {}) }
@@ -137,8 +174,11 @@ export function apply(ctx) {
   route('/api/git-bugfix/follow-up', 'POST', 'json', async ({ facts, body }) =>
     ({ ok: true, state: await fixer.manageFollowUp(facts, body ?? {}) }))
 
-  route('/api/git-bugfix/conversation-access', 'POST', 'json', async ({ facts, body }) =>
-    ({ ok: true, state: await fixer.setConversationAccess(facts, body ?? {}) }))
+  route('/api/git-bugfix/thread-settings', 'POST', 'json', async ({ facts, body }) =>
+    fixer.updateThreadSettings(facts, body ?? {}))
+
+  route('/api/git-bugfix/interrupt', 'POST', 'json', async ({ facts, body }) =>
+    fixer.interrupt(facts, body ?? {}))
 
   route('/api/git-bugfix/approval', 'POST', 'json', async ({ facts, body }) =>
     fixer.decideApproval(facts, body ?? {}))
@@ -287,7 +327,7 @@ export function apply(ctx) {
     const state = await fixer.updateSettings(facts, {
       codexModel,
       codexReasoningEffort: body?.codexReasoningEffort,
-      chatAccess: body?.chatAccess,
+      manageSkills: body?.manageSkills,
       showContextUsage: body?.showContextUsage,
       followUpMode: body?.followUpMode,
       parallel: body?.parallel,

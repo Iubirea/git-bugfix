@@ -31,7 +31,7 @@ const DEFAULT_SETTINGS = {
   skillPaths: [], useAllSkills:false,
   codexModel: '',
   codexReasoningEffort: '',
-  chatAccess: 'request',
+  manageSkills: false,
   showContextUsage: true,
   followUpMode: 'queue',
   baseBranch: '',
@@ -170,15 +170,16 @@ export function compareDefectOrder(left, right) {
 /**
  * Create a fresh fix record for one imported defect.
  * @param {object} defect - parsed defect fields from `lib/xlsx.js`.
- * @param {string | null} access - null until the first detail view.
  * @returns {object} the defect plus its initial fix facts.
  */
-function initialFix(defect, access = null) {
+function initialFix(defect) {
   return {
     ...defect,
     conversationId: randomUUID(),
     desktopThreadId: '',
-    conversationAccess: access,
+    threadCwd: '',
+    lastThreadTurnId: '',
+    messageReceipts: {},
     contextUsage: null,
     fix: freshFix(),
   }
@@ -221,10 +222,9 @@ export function freshFix({ attempt = 0, attachments = [] } = {}) {
 /**
  * Rebuild a bug's fix record from persisted JSON, tolerating older or partial data.
  * @param {object} stored - persisted bug entry.
- * @param {string} projectAccess - one-time fallback for older conversations.
  * @returns {object} normalized bug entry.
  */
-function normalizeBug(stored, projectAccess) {
+function normalizeBug(stored) {
   const base = initialFix({
     key: String(stored?.key ?? ''),
     row: Number(stored?.row) || 0,
@@ -238,11 +238,16 @@ function normalizeBug(stored, projectAccess) {
   })
   const fix = stored?.fix ?? {}
   if (/^[a-f0-9-]{36}$/.test(stored.conversationId)) base.conversationId = stored.conversationId
-  const hasHistory = stored.desktopThreadId || fix.startedAt || fix.guidance?.length || (fix.status && fix.status !== 'idle')
-  const access = stored.conversationAccess ?? stored.accessOverride ??
-    (stored.conversationAccess === undefined && hasHistory ? projectAccess : null)
-  if (['request', 'auto', 'full'].includes(access)) base.conversationAccess = access
-  if (/^[a-f0-9-]{36}$/.test(stored.desktopThreadId)) base.desktopThreadId = stored.desktopThreadId
+  for (const [id, turn] of Object.entries(stored.messageReceipts ?? {})) {
+    if (/^[a-f0-9-]{36}$/.test(id) && typeof turn === 'string') base.messageReceipts[id] = turn
+  }
+  if (/^[a-f0-9-]{36}$/.test(stored.desktopThreadId)) {
+    base.desktopThreadId = stored.desktopThreadId
+    base.threadCwd = String(stored.threadCwd || fix.worktree || '')
+    // Old bindings have no turn checkpoint. Their first read is a baseline.
+    base.lastThreadTurnId = typeof stored.lastThreadTurnId === 'string' ? stored.lastThreadTurnId : null
+  }
+  if (!base.desktopThreadId && /^(?:[a-f0-9]{64}|released)$/.test(stored.nativeOwner)) base.nativeOwner = stored.nativeOwner
   const usage = stored.contextUsage
   if (usage && typeof usage === 'object') {
     base.contextUsage = {
@@ -331,7 +336,16 @@ export function snapshot(record) {
     idle: 0, preparing: 0, running: 0, question: 0, done: 0, applied: 0, merged: 0,
     resolved: 0, conflict: 0, pending: 0, failed: 0, stopped: 0, discarded: 0,
   }
-  for (const bug of record.bugs) counts[bug.fix.status] = (counts[bug.fix.status] ?? 0) + 1
+  const approvalKeys = [...record.runtime.active].filter(([, entry]) => entry.approvals?.size).map(([key]) => key)
+  const bugs = record.bugs.map(bug => {
+    const external = record.runtime.external?.get(bug)
+    const { messageReceipts, nativeOwner, ...view } = bug
+    if (nativeOwner) view.native = nativeOwner === 'released' ? 'released' : 'bound'
+    if (!external || external.id !== bug.desktopThreadId || entries.has(bug.key)) return view
+    if (external.approval) approvalKeys.push(bug.key)
+    return { ...view, external: true, fix: { ...bug.fix, status: 'running', error: '', endedAt: 0 } }
+  })
+  for (const bug of bugs) counts[bug.fix.status] = (counts[bug.fix.status] ?? 0) + 1
   const appliedCount = record.bugs.filter(bug => bug.fix.status === 'applied' || (record.integration?.status === 'merged' && bug.fix.status === 'merged' && bug.fix.appliedBy === 'manual')).length
   const branchNames = (record.branches ?? []).map(branch => branch.name)
   const allBranchNames = Array.isArray(record.allBranchNames) ? record.allBranchNames : branchNames
@@ -356,11 +370,14 @@ export function snapshot(record) {
       parallel: record.settings.parallel,
       verify: record.settings.verify,
       skillPaths: record.settings.skillPaths, useAllSkills: record.settings.useAllSkills,
-      codexModel: record.settings.codexModel,
-      codexReasoningEffort: record.settings.codexReasoningEffort,
-      chatAccess: record.settings.chatAccess,
-      showContextUsage: record.settings.showContextUsage,
-      followUpMode: record.settings.followUpMode,
+      ...(!record.runtime.threadBacked && {
+        codexModel: record.settings.codexModel,
+        codexReasoningEffort: record.settings.codexReasoningEffort,
+        showContextUsage: record.settings.showContextUsage,
+        followUpMode: record.settings.followUpMode,
+      }),
+      manageSkills: record.settings.manageSkills,
+      threadBacked: !!record.runtime.threadBacked,
       baseBranch,
       commitTemplate: record.settings.commitTemplate,
       autoApply: record.settings.autoApply,
@@ -395,7 +412,7 @@ export function snapshot(record) {
       activeKeys: [...new Set([...entries.keys(), ...(record.runtime.updating ?? [])])],
       stoppingKeys: [...entries].filter(([, entry]) => entry.stopping).map(([key]) => key),
       queuedKeys: [...record.runtime.queue],
-      approvalKeys: [...record.runtime.active].filter(([, entry]) => entry.approvals?.size).map(([key]) => key),
+      approvalKeys,
       total: record.batch.total ?? 0,
       done: record.batch.done ?? 0,
       startedAt: record.batch.startedAt ?? 0,
@@ -412,7 +429,7 @@ export function snapshot(record) {
         },
     model: record.model ?? null,
     counts,
-    bugs: record.bugs,
+    bugs,
     updatedAt: record.updatedAt ?? 0,
   }
 }
@@ -478,7 +495,7 @@ export class RepoStore {
       showContextUsage: typeof stored?.settings?.showContextUsage === 'boolean'
         ? stored.settings.showContextUsage : DEFAULT_SETTINGS.showContextUsage,
       followUpMode: stored?.settings?.followUpMode === 'steer' ? 'steer' : DEFAULT_SETTINGS.followUpMode,
-      chatAccess: stored?.settings?.chatAccess === 'full' ? 'full' : 'request',
+      manageSkills: false,
       codexReasoningEffort: normalizeEffort(stored?.settings?.codexReasoningEffort),
       codexModel: typeof stored?.settings?.codexModel === 'string' ? stored.settings.codexModel : DEFAULT_SETTINGS.codexModel,
       baseBranch: typeof stored?.settings?.baseBranch === 'string' ? stored.settings.baseBranch : DEFAULT_SETTINGS.baseBranch,
@@ -488,7 +505,7 @@ export class RepoStore {
       subagentProvider: normalizeSubagentProvider(stored?.settings?.subagentProvider ?? 'codex'),
     }
     const bugs = Array.isArray(stored?.bugs)
-      ? stored.bugs.filter(bug => bug !== null && typeof bug === 'object' && typeof bug.key === 'string').map(bug => normalizeBug(bug, settings.chatAccess))
+      ? stored.bugs.filter(bug => bug !== null && typeof bug === 'object' && typeof bug.key === 'string').map(bug => normalizeBug(bug))
       : []
     for (const bug of bugs) {
       // Old workers could return to idle without resetting the conversation.
@@ -502,8 +519,8 @@ export class RepoStore {
         }
       }
       if (bug.fix.status === 'running' || bug.fix.status === 'preparing') {
-        bug.fix.status = 'failed'
-        bug.fix.error = '进程中断（工作台已重启或页面重新打开），可重新修复'
+        bug.fix.status = bug.nativeOwner ? 'stopped' : 'failed'
+        bug.fix.error = bug.nativeOwner ? '项目服务已重启，请在 ChatGPT 原会话恢复。' : '进程中断（工作台已重启或页面重新打开），可重新修复'
         bug.fix.endedAt = bug.fix.endedAt || Date.now()
       }
     }
@@ -515,6 +532,7 @@ export class RepoStore {
       const preferred=skills.find(s=>s.source.startsWith('project-') && s.score>1)
       if(preferred)settings.skillPaths=[preferred.path]
     }
+    settings.manageSkills = prior?.manageSkills ?? (settings.useAllSkills || settings.skillPaths.length > 0)
     const storedMerge = stored?.merge !== null && typeof stored?.merge === 'object'
       && typeof stored.merge?.key === 'string'
       && typeof stored.merge?.dir === 'string'
@@ -608,7 +626,10 @@ export class RepoStore {
       const payload = {
         version: STATE_VERSION,
         updatedAt: record.updatedAt,
-        settings: record.settings,
+        settings: record.runtime.threadBacked ? {
+          ...record.settings, codexModel: undefined, codexReasoningEffort: undefined,
+          showContextUsage: undefined, followUpMode: undefined,
+        } : record.settings,
         bugs: record.bugs,
         merge: record.merge,
         integration: record.integration,
@@ -653,7 +674,7 @@ export class RepoStore {
         incoming.push(initialFix(normalized))
         added += 1
       } else {
-        incoming.push({ ...initialFix(normalized, old.conversationAccess), fix: old.fix, conversationId: old.conversationId, desktopThreadId: old.desktopThreadId, contextUsage: old.contextUsage })
+        incoming.push({ ...initialFix(normalized), fix: old.fix, nativeOwner: old.nativeOwner, conversationId: old.conversationId, desktopThreadId: old.desktopThreadId, threadCwd: old.threadCwd, lastThreadTurnId: old.lastThreadTurnId, messageReceipts: old.messageReceipts, contextUsage: old.contextUsage })
         updated += 1
       }
     }

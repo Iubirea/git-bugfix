@@ -48,13 +48,8 @@ test('对话校验附件和模型，补充时应用新权限，拒绝过期审�
   await api('settings', { baseBranch: 'main' })
   const { bug: { key, conversationId } } = await api('import-text', { content: '结算错误' })
   const target = { key, conversationId }
-  assert.equal((await api('settings', { chatAccess: 'other' })).code, 'bad-access')
-  assert.equal((await api('settings', { chatAccess: 'full' })).state.settings.chatAccess, 'full')
-  const changeAccess = access => api('conversation-access', { ...target, access })
-  assert.equal((await changeAccess('other')).code, 'bad-access')
-  assert.equal((await changeAccess('auto')).state.bugs[0].conversationAccess, 'auto')
-  assert.equal((await changeAccess(null)).code, 'bad-access')
-  assert.equal((await changeAccess('request')).state.settings.chatAccess, 'full')
+  assert.equal((await api('state')).state.settings.chatAccess, undefined)
+  assert.equal((await api('thread-settings', { ...target, access: 'full' })).code, 'unknown-bug')
   const search = async q => (await api('mentions?' + new URLSearchParams({ ...target, q }))).paths
   assert.deepEqual(await search('本地资料'), [])
   await writeFile(path.join(repo.root, '.gitignore'), '*.ignoreme\n')
@@ -96,7 +91,7 @@ test('对话校验附件和模型，补充时应用新权限，拒绝过期审�
   assert.ok(!JSON.stringify(snapshot).includes(first.approval.id))
   assert.equal(turns[0].codexModel, 'allowed')
   assert.equal(turns[0].codexReasoningEffort, 'low')
-  assert.equal(turns[0].access, 'request')
+  assert.equal(turns[0].access, undefined)
   assert.match(turns[0].prompt[0].text, /诊断\.log/)
   assert.equal((await api('message', { ...input, mode: 'steer', access: 'auto', text: '再检查', codexModel: '' })).ok, true)
   const second = await poll(data => data.approval && data.approval.id !== first.approval.id)
@@ -240,6 +235,10 @@ test('交互式 CLI 按轮切换沙箱和审批人，续聊时传递模型并只
         emit({id:7,method:'item/commandExecution/requestApproval',params:{threadId,command:'git status'}})
       }
       if (id === 7) {
+        emit({method:'item/started',params:{threadId,item:{type:'fileChange',id:'patch',changes:[{path:'Print/test.cs',diff:'private'}]}}})
+        emit({id:8,method:'item/fileChange/requestApproval',params:{threadId,itemId:'patch'}})
+      }
+      if (id === 8) {
         const text = JSON.stringify({ ...thread, model, effort, decision:result.decision })
         emit({method:'item/completed',params:{threadId,item:{type:'agentMessage',text}}})
         emit({method:'turn/completed',params:{threadId,turn:{status:'completed'}}})
@@ -252,7 +251,8 @@ test('交互式 CLI 按轮切换沙箱和审批人，续聊时传递模型并只
       codexReasoningEffort,
       cwd: process.cwd(), signal: AbortSignal.timeout(5000), access, codexModel: 'test-model', input: 'hi', schema: {},
       onMessage: (role, text) => messages.push([role, text]),
-      conversation: { threadId: access === 'request' ? '' : 'thread', onThread() {}, requestApproval: () => false },
+      conversation: { threadId: access === 'request' ? '' : 'thread', onThread() {},
+        requestApproval: (title, details) => { messages.push([title, details]); return false } },
     }, 'codex', process.env)
     assert.equal(result.method, access === 'request' ? 'thread/start' : 'thread/resume')
     assert.equal(result.sandbox, access === 'full' ? 'danger-full-access' : 'workspace-write')
@@ -262,11 +262,12 @@ test('交互式 CLI 按轮切换沙箱和审批人，续聊时传递模型并只
     assert.equal(result.effort, access === 'full' ? undefined : codexReasoningEffort)
     assert.equal(result.config.model_reasoning_effort, result.effort)
     assert.equal(result.decision, 'decline')
-    assert.deepEqual(messages.map(([role]) => role), ['prompt', 'assistant'])
+    assert.deepEqual(messages.slice(1, 3), [['请求执行命令', 'git status'], ['请求修改文件', 'Print/test.cs']])
+    assert.deepEqual(messages.map(([role]) => role), ['prompt', '请求执行命令', '请求修改文件', 'assistant'])
   }
 })
 
-test('仅在恢复记录不存在时新建 Codex 会话，同一条消息只提交一次', async t => {
+test('原记录丢失或恢复失败时停止发送，已提交的轮次不重发', async t => {
   mockCli(t, `
     const methods = []
     const failure = process.env.BUGFIX_TEST_RPC_FAILURE
@@ -280,7 +281,7 @@ test('仅在恢复记录不存在时新建 Codex 会话，同一条消息只提�
         return emit({ id, error: { code: -32600, message } })
       }
       if (method === 'thread/start' || method === 'thread/resume') {
-        emit({ id, result: { ...params, thread: { id: 'new-thread' }, sandbox: { type: 'dangerFullAccess' } } })
+        emit({ id, result: { ...params, thread: { id: params.threadId }, sandbox: { type: 'dangerFullAccess' } } })
       }
       if (method === 'turn/start') {
         if (failure === 'turn') return emit({ id, error: { code: -32602, message: 'private input' } })
@@ -301,14 +302,7 @@ test('仅在恢复记录不存在时新建 Codex 会话，同一条消息只提�
       conversation: { threadId: 'old-thread', onThread: id => saved.push(id) },
     }
     const result = runInteractive(turn, 'codex', { ...process.env, BUGFIX_TEST_RPC_FAILURE: failure })
-    if (failure === 'missing') {
-      assert.deepEqual(await result, {
-        methods: ['initialize', 'initialized', 'thread/resume', 'thread/start', 'turn/start'],
-        threadId: 'new-thread', input: [{ type: 'text', text: '继续分析', text_elements: [] }],
-      })
-      assert.deepEqual(saved, ['new-thread'])
-      assert.deepEqual(roles, ['system', 'prompt', 'assistant'])
-    } else if (failure === 'resume') {
+    if (failure !== 'turn') {
       await assert.rejects(result, { message: 'Codex 请求失败（thread/resume，错误码 -32600）。请检查 CLI 版本和配置。' })
       assert.deepEqual(saved, [])
       assert.deepEqual(roles, [])

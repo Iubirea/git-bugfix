@@ -1,6 +1,10 @@
 (() => {
     const h = React.createElement
     const web = window.GitBugfixWeb
+    const nativeView = !web && window.location?.search === '?native=1'
+    const executionNotice = nativeView
+      ? '模型、权限和审批由 ChatGPT 原生会话管理。仅在可信项目中运行。'
+      : '优先使用本机 Codex CLI，无法调用时使用 .codex 中的 API Key（可能单独计费）。仅在可信项目中运行，相关代码和缺陷内容会提供给模型。'
     const { useCallback, useEffect, useMemo, useRef, useState } = React
 
     /** Locale namespace for this plugin's browser copy. */
@@ -19,6 +23,7 @@
     /** Authenticated Host routes. */
     const API = {
       state: 'api/git-bugfix/state',
+      native: 'api/git-bugfix/native',
       models: 'api/git-bugfix/models',
       approval: 'api/git-bugfix/approval',
       import: 'api/git-bugfix/import',
@@ -47,6 +52,7 @@
       cleanupOpen: 'api/git-bugfix/cleanup/open',
       cleanupDismiss: 'api/git-bugfix/cleanup/dismiss',
       settings: 'api/git-bugfix/settings',
+      codexDefaults: 'api/git-bugfix/codex-defaults',
       rescan: 'api/git-bugfix/rescan',
       importSkillFolder: 'api/git-bugfix/skills/import-folder',
       importSkillFile: 'api/git-bugfix/skills/import-file',
@@ -59,7 +65,8 @@
       mentions: 'api/git-bugfix/mentions',
       message: 'api/git-bugfix/message',
       followUp: 'api/git-bugfix/follow-up',
-      conversationAccess: 'api/git-bugfix/conversation-access',
+      threadSettings: 'api/git-bugfix/thread-settings',
+      interrupt: 'api/git-bugfix/interrupt',
     }
 
     /** Simplified Chinese dictionary (key-set source of truth). */
@@ -780,7 +787,7 @@
      */
     let outdatedWorker = false
     const resetActions = new Set([API.discard, API.retry, API.withdraw])
-    const needsCurrentWorker = new Set([...resetActions, API.merge, API.markFixed, API.applyAll, API.fix, API.batch, API.continue])
+    const needsCurrentWorker = new Set([...resetActions, API.merge, API.markFixed, API.applyAll, API.fix, API.batch, API.continue, API.threadSettings, API.codexDefaults, API.interrupt])
     let activeProjectId = ''
     let defaultProjectId = ''
     function withProject(url) {
@@ -819,9 +826,6 @@
       if (resetActions.has(path)) {
         const nextId = data.state?.bugs?.find(bug => bug.key === payload.key)?.conversationId
         if (!nextId || nextId === payload.conversationId) throw new Error(t('notice.resetFailed'))
-      }
-      if (path === API.settings && payload.chatAccess !== undefined && data.state?.settings?.chatAccess !== payload.chatAccess) {
-        throw new Error('权限未保存。请等待运行中的任务结束后，重新打开项目以更新工作台服务。')
       }
       return data
     }
@@ -881,7 +885,7 @@
         const controller = new AbortController()
         requestRef.current = controller
         try {
-          const response = await localFetch(`${API.state}?${queryString({ sessionId, cwd })}`, { signal: controller.signal })
+          const response = await localFetch(`${API.state}?${queryString({ sessionId, cwd, native: nativeView ? '1' : undefined })}`, { signal: controller.signal })
           let data = null
           try {
             data = await response.json()
@@ -916,8 +920,9 @@
 
       const active = hasActiveWork(snap.data)
       useEffect(() => {
-        if (!active && Date.now() >= pollUntil) return undefined
-        const timer = setTimeout(() => { void load() }, 1200)
+        const idle = !active && Date.now() >= pollUntil
+        if (idle && !nativeView && !snap.data?.bugs?.some(bug => bug.desktopThreadId || bug.native)) return undefined
+        const timer = setTimeout(() => { void load() }, idle ? 5000 : 1200)
         return () => clearTimeout(timer)
       }, [active, pollUntil, version, load])
 
@@ -1174,7 +1179,7 @@
           ),
         ),
         showMessage && merge.message !== '' && h('pre', { className: 'bf-banner-pre' }, merge.message),
-        h('textarea', {
+        !nativeView && h('textarea', {
           className: 'bf-textarea',
           rows: 2,
           placeholder: t('merge.aiGuidancePlaceholder'),
@@ -1183,7 +1188,7 @@
           onChange: event => setGuidance(event.target.value),
         }),
         h('div', { className: 'bf-row' },
-          h('button', { type: 'button', className: 'bf-btn bf-btn--primary', disabled: busy || resolvingAi, onClick: () => onAiResolve(guidance) },
+          !nativeView && h('button', { type: 'button', className: 'bf-btn bf-btn--primary', disabled: busy || resolvingAi, onClick: () => onAiResolve(guidance) },
             resolvingAi ? t('merge.aiResolving') : t('merge.aiResolve')),
           h('button', { type: 'button', className: 'bf-btn', disabled: busy || resolvingAi, onClick: onContinue }, t('merge.continue')),
           h('button', { type: 'button', className: 'bf-btn bf-btn--danger', disabled: busy || resolvingAi, onClick: onAbort }, t('merge.abort')),
@@ -1456,9 +1461,12 @@
           h('div', { className: 'bf-page-head' },
             h('div', null,
               h('h1', { className: 'bf-page-title' }, '技能'),
-              h('p', { className: 'bf-page-subtitle' }, '管理缺陷修复时可调用的技能，读取项目和当前用户全局的 .agents/skills、.codex/skills。'),
+              h('p', { className: 'bf-page-subtitle' }, nativeView ? '接手缺陷时，插件将选中的技能路径提供给 ChatGPT。' : settings.manageSkills ? '仅使用工作台选中的技能。' : '当前遵循 Codex 的技能配置。选择技能将开启工作台管控。'),
             ),
             h('div', { className: 'bf-row bf-row--tight bf-skills-head-actions' },
+              h('label', { className: 'bf-row', title: nativeView ? '关闭后由当前 ChatGPT 会话选择技能' : '关闭后遵循 Codex 客户端的技能配置' },
+                '工作台管控技能', h(Switch, { checked: settings.manageSkills === true, disabled: actionBusy,
+                  ariaLabel: '工作台管控技能', onChange: manageSkills => onSaveSkills({ manageSkills }) })),
               h(Button, { disabled: actionBusy, onClick: onRescan }, '刷新技能'),
               h('div', { className: 'bf-skill-import-wrap', ref: importMenuRef },
                 h('button', {
@@ -1608,11 +1616,11 @@
 
     const effortNames = {
       none: '关闭', minimal: '极低', low: '低', medium: '中', high: '高',
-      xhigh: '超高', max: '最高', ultra: 'Ultra', persistent: '持续',
+      xhigh: '超高', max: '最高', ultra: '极致', persistent: '持续',
     }
 
     function compactModelName(name) {
-      return name.replace(/^GPT-(\d+(?:\.\d+)?)[ -](Sol|Astra|Luna|Terra)$/i, '$1 $2')
+      return name.replace(/^GPT-(\d+(?:\.\d+)?)[ -](Sol|Astra|Luna|Terra)$/i, 'GPT-$1 $2')
     }
 
     function reasoningFor(catalog, id, requested) {
@@ -1632,16 +1640,16 @@
       // Older catalogs can advertise choices without naming the default.
       const current = override || preferred || (levels.length === 1 ? levels[0] : '')
       const name = effortNames[current] || (adjustable ? '默认' : '')
-      const stellar = current === 'ultra' || current === 'persistent'
-      return { levels, adjustable, override, preferred, current, name, stellar }
+      return { levels, adjustable, override, preferred, current, name,
+        tiers: model?.serviceTiers ?? [], description: model?.effortDescriptions?.[current] }
     }
 
-    function useModelCatalog() {
+    function useModelCatalog(disabled = nativeView) {
       const [revision, refresh] = useState(0)
       const [catalog, setCatalog] = useState(null)
       useEffect(() => {
+        if (disabled) return
         const controller = new AbortController()
-        setCatalog(null)
         const url = activeProjectId === defaultProjectId ? API.models : withProject(API.models)
         fetch(url, { signal: controller.signal })
           .then(response => response.json())
@@ -1652,8 +1660,70 @@
             if (!controller.signal.aborted) setCatalog({ error: '加载模型失败，请刷新重试。' })
           })
         return () => controller.abort()
-      }, [revision, activeProjectId])
-      return { catalog, refresh: () => refresh(n => n + 1) }
+      }, [revision, activeProjectId, disabled])
+      useEffect(() => {
+        const reload = () => { if (!document.hidden) refresh(n => n + 1) }
+        const timer = setInterval(reload, 30000)
+        window.addEventListener('focus', reload)
+        return () => { clearInterval(timer); window.removeEventListener('focus', reload) }
+      }, [])
+      return { catalog, setCatalog, refresh: () => refresh(n => n + 1) }
+    }
+
+    function CodexDefaults({ catalog, setCatalog, refresh }) {
+      const [draft, setDraft] = useState(null)
+      const [saving, setSaving] = useState(false)
+      const [notice, setNotice] = useState('')
+      const saved = catalog?.userDefaults
+      if (!saved && !draft) return null
+      const { model, effort } = draft || saved
+      const choices = catalog?.models?.filter(item => item.supportedReasoningEfforts?.length) || []
+      const levels = choices.find(item => item.id === model)?.supportedReasoningEfforts || []
+      const conflict = draft && saved && draft.version !== saved.version
+      const disabled = !saved || saving
+      function edit(change) {
+        setNotice('')
+        setDraft({ ...(draft || saved), ...change })
+      }
+      async function save() {
+        setSaving(true)
+        try {
+          const result = await postJson(undefined, undefined, API.codexDefaults, draft)
+          setCatalog({ ok: true, ...result.catalog })
+          setDraft(null)
+          setNotice(result.effective ? '已写入并核对本项目配置，桌面新会话待验证。' : '已写入本机用户配置，本项目存在覆盖。')
+        } catch (error) { setNotice(error.message) }
+        finally { setSaving(false); refresh() }
+      }
+      return h('div', { className: 'bf-setting-list' },
+        h('div', { className: 'bf-setting-row' },
+          h('div', { className: 'bf-setting-info' },
+            h('label', { className: 'bf-setting-label', htmlFor: 'bf-default-model' }, '本机默认模型'),
+            h('div', { className: 'bf-setting-desc' }, '保存会影响共用本机 Codex 配置的其他项目及新会话。')),
+          h('select', { id: 'bf-default-model', className: 'bf-select bf-setting-select', disabled, value: model,
+            onChange: event => {
+              const id = event.target.value
+              edit({ model: id, effort: reasoningFor(catalog, id, effort).current })
+            } },
+          !levels.length && h('option', { value: model, disabled: true }, model || '未指定'),
+          choices.map(item => h('option', { key: item.id, value: item.id }, item.name)))),
+        h('div', { className: 'bf-setting-row' },
+          h('label', { className: 'bf-setting-label', htmlFor: 'bf-default-effort' }, '默认思考强度'),
+          h('select', { id: 'bf-default-effort', className: 'bf-select bf-setting-select', value: effort,
+            disabled: disabled || !levels.length, onChange: event => edit({ effort: event.target.value }) },
+          !levels.includes(effort) && h('option', { value: effort, disabled: true }, effortNames[effort] || '未指定'),
+          levels.map(item => h('option', { key: item, value: item }, effortNames[item] || item)))),
+        h('div', { className: 'bf-setting-row' },
+          h('div', { className: 'bf-setting-info', role: 'status' },
+            conflict && h('div', { className: 'bf-setting-desc' }, '本机配置已变化。当前值为 ' +
+              (saved.model || '未指定') + ' · ' + (effortNames[saved.effort] || '未指定')),
+            notice && h('div', { className: 'bf-setting-desc' }, notice)),
+          conflict ? h('div', { className: 'bf-row' },
+            h('button', { type: 'button', className: 'bf-btn', disabled, onClick: () => { setDraft(null); setNotice('') } }, '采用本机值'),
+            h('button', { type: 'button', className: 'bf-btn', disabled, onClick: () => edit({ version: saved.version }) }, '保留我的修改'))
+            : h('button', { type: 'button', className: 'bf-btn', onClick: save,
+              disabled: disabled || !draft || !levels.includes(effort) || (model === saved.model && effort === saved.effort) },
+            saving ? '正在核对…' : '保存到本机 Codex')))
     }
 
     function SettingsPanel({ t, state, busy, onSave, onRescan, onRefreshBrief, incomplete, projects, activeProjectCwd, onSelectProject }) {
@@ -1667,7 +1737,6 @@
       const verify = settings.verify === true
       const diagnoseMode = settings.diagnoseMode === 'thorough' ? 'thorough' : 'ask_first'
       const subagentProvider = settings.subagentProvider === 'codex' ? 'codex' : 'spawn'
-      const codexModel = settings.codexModel ?? ''
       const targetBranch = branches.some(branch => branch.name === settings.baseBranch) ? settings.baseBranch : ''
 
       const [parallelInput, setParallelInput] = useState(String(settings.parallel ?? 1))
@@ -1692,14 +1761,9 @@
         clearTimeout(templateTimer.current)
       }, [])
 
-      const { catalog, refresh: refreshModels } = useModelCatalog()
-      const models = catalog?.models ?? []
-      const selectedModel = models.find(item => item.id === codexModel)
-      const reasoning = reasoningFor(catalog, codexModel, settings.codexReasoningEffort)
-      const defaultModelName = models.find(item => item.id === catalog?.defaultModel)?.name || catalog?.defaultModel
-      const modelMissing = codexModel && !selectedModel && catalog?.ok
-      const modelHint = catalog?.error || (catalog?.api ? 'CLI 不可用，将使用 .codex 中的 API 配置。' : modelMissing ? '已选模型不在当前列表中，请重新选择。'
-        : codexModel ? '当前项目使用 ' + codexModel : '跟随本机 Codex CLI 的默认设置。')
+      const { catalog, setCatalog, refresh: refreshModels } = useModelCatalog()
+      const defaultModel = catalog?.models?.find(item => item.id === catalog.defaultModel)
+      const defaultEffort = catalog?.defaultReasoningEffort || defaultModel?.defaultReasoningEffort
 
       const sampleBug = (state.bugs ?? [])[0]
       const preview = useMemo(() => {
@@ -1772,7 +1836,7 @@
           h('div', { className: 'bf-page-head' },
             h('div', null,
               h('h1', { className: 'bf-page-title' }, t('settings.title')),
-              h('p', { className: 'bf-page-subtitle' }, '优先使用本机 Codex CLI，无法调用时使用 .codex 中的 API Key（可能单独计费）。仅在可信项目中运行，相关代码和缺陷内容会提供给模型。'),
+              h('p', { className: 'bf-page-subtitle' }, executionNotice),
             ),
           ),
           !targetBranch && h('div', { className: 'bf-banner bf-banner--warn', role: 'alert' }, t('settings.required')),
@@ -1784,7 +1848,7 @@
               Array.isArray(projects) && projects.length > 0 && h('div', { className: 'bf-setting-row' },
                 h('div', { className: 'bf-setting-info' },
                   h('label', { className: 'bf-setting-label', htmlFor: 'bf-setting-project' }, '当前项目'),
-                  h('div', { className: 'bf-setting-desc' }, '基线分支和技能选择按项目保存。其他修复设置和默认访问权限由所有项目共用，已有会话保留原权限。'),
+                  h('div', { className: 'bf-setting-desc' }, nativeView ? '基线分支和技能选择按项目保存。并行上限和验证选项与网页端共用。' : '基线分支和技能选择按项目保存。其他修复设置和默认访问权限由所有项目共用，已有会话保留原权限。'),
                 ),
                 h('div', { className: 'bf-setting-control' },
                   h('select', {
@@ -1842,7 +1906,7 @@
                   ),
                 ),
               ),
-              h('div', { className: 'bf-setting-row' },
+              !nativeView && h('div', { className: 'bf-setting-row' },
                 h('div', { className: 'bf-setting-info' },
                   h('div', { className: 'bf-setting-label' }, t('settings.autoApply')),
                   h('div', { className: 'bf-setting-desc' }, t('settings.autoApplyHint')),
@@ -1870,47 +1934,21 @@
                   }),
                 ),
               ),
-              h('div', { className: 'bf-setting-row' },
+              !nativeView && h('div', { className: 'bf-setting-row' },
                 h('div', { className: 'bf-setting-info' },
-                  h('label', { className: 'bf-setting-label', htmlFor: 'bf-model' }, '缺陷修复模型'),
-                  h('div', { className: 'bf-setting-desc', role: 'status' }, catalog ? modelHint : '正在读取本机 Codex 配置…'),
-                ),
-                h('div', { className: 'bf-setting-control' },
-                  h('select', {
-                    id: 'bf-model',
-                    className: 'bf-select bf-setting-select',
-                    value: codexModel,
-                    disabled: busy || !catalog,
-                    onChange: event => onSave({ codexModel: event.target.value }),
-                  },
-                  h('option', { value: '' }, !catalog ? '正在加载模型…' : '跟随 Codex 默认' + (defaultModelName ? '（' + defaultModelName + '）' : '')),
-                  codexModel && !selectedModel && h('option', { value: codexModel, disabled: true }, codexModel),
-                  models.map(item => h('option', { key: item.id, value: item.id }, item.name)),
-                  ),
-                  h('button', {
-                    className: 'bf-btn',
-                    type: 'button',
-                    disabled: busy || !catalog,
-                    onClick: refreshModels,
-                  }, '刷新模型'),
-                ),
-              ),
-              reasoning.adjustable && h('div', { className: 'bf-setting-row' },
-                h('div', { className: 'bf-setting-info' },
-                  h('label', { className: 'bf-setting-label', htmlFor: 'bf-effort' }, '默认思考强度'),
-                  h('div', { className: 'bf-setting-desc' }, '所有项目共用此默认值。对话中可临时调整。')),
-                h('div', { className: 'bf-setting-control' },
-                  h('select', { id: 'bf-effort', className: 'bf-select bf-setting-select', value: reasoning.override,
-                    disabled: busy, onChange: event => onSave({ codexReasoningEffort: event.target.value }) },
-                    h('option', { value: '' }, '跟随 Codex 默认' + (reasoning.preferred ? '（' + effortNames[reasoning.preferred] + '）' : '')),
-                    reasoning.levels.map(level => h('option', { key: level, value: level }, effortNames[level]))))),
-            ),
-          ),
-
-          h('div', { className: 'bf-setting-section' },
+                  h('div', { className: 'bf-setting-label' }, 'Codex 客户端默认设置'),
+                  h('div', { className: 'bf-setting-desc', role: 'status' }, catalog?.error || (!catalog ? '正在读取本机 Codex 配置…' :
+                    [defaultModel?.name || catalog.defaultModel, effortNames[defaultEffort],
+                      accessChoices.find(item => item.id === catalog.defaults?.access)?.name,
+                      catalog.desktop?.followUpMode === 'steer' ? '实时引导' : '排队',
+                      !web && (catalog.desktop?.showContextUsage === false ? '隐藏上下文用量' : '显示上下文用量')].filter(Boolean).join(' · '))),
+                  h('div', { className: 'bf-setting-desc' }, web ? '以上为当前项目配置。' : '以上为当前项目配置。在对话详情中调整仅影响当前线程。')),
+                h('button', { type: 'button', className: 'bf-btn', onClick: refreshModels }, '刷新配置')))),
+          !nativeView && settings.threadBacked && h(CodexDefaults, { key: activeProjectId, catalog, setCatalog, refresh: refreshModels }),
+          !settings.threadBacked && h('div', { className: 'bf-setting-section' },
             h('h2', { className: 'bf-setting-section-title' }, t('settings.composer')),
             h('div', { className: 'bf-setting-list' },
-              h('div', { className: 'bf-setting-row' },
+              !web && h('div', { className: 'bf-setting-row' },
                 h('div', { className: 'bf-setting-info' },
                   h('div', { className: 'bf-setting-label' }, t('settings.showContextUsage')),
                   h('div', { className: 'bf-setting-desc' }, t('settings.showContextUsageHint'))),
@@ -1924,30 +1962,6 @@
                   ['queue', 'steer'].map(value => h('button', { key: value, type: 'button', disabled: busy,
                     'aria-pressed': (settings.followUpMode ?? 'queue') === value,
                     onClick: () => onSave({ followUpMode: value }) }, t('chat.' + value))))))),
-
-          h('div', { className: 'bf-setting-section' },
-            h('h2', { className: 'bf-setting-section-title' }, '权限'),
-            h('div', { className: 'bf-setting-desc' }, '所有项目共用此默认值。首次打开对话详情时生效，已打开过的会话保留原权限。'),
-            h('div', { className: 'bf-setting-list' },
-              [
-                ['request', '默认权限', '允许读写工作区内的文件。访问网络或修改工作区外的文件前，会请求批准。'],
-                ['full', '完整访问权限', '允许直接联网、运行命令和修改电脑上的文件，可能造成数据丢失或泄露。'],
-              ].map(([id, label, hint]) => h('div', { key: id, className: 'bf-setting-row' },
-                h('div', { className: 'bf-setting-info' },
-                  h('div', { className: 'bf-setting-label', 'data-full': id === 'full' }, label),
-                  h('div', { className: 'bf-setting-desc' }, hint),
-                ),
-                h('div', { className: 'bf-setting-control' },
-                  h(Switch, {
-                    checked: (settings.chatAccess ?? 'request') === id,
-                    disabled: busy || (id === 'request' && settings.chatAccess !== 'full'),
-                    ariaLabel: label,
-                    onChange: next => onSave({ chatAccess: next ? id : 'request' }),
-                  }),
-                ),
-              )),
-            ),
-          ),
 
           h('div', { className: 'bf-setting-section' },
             h('h2', { className: 'bf-setting-section-title' }, '高级设置'),
@@ -2008,7 +2022,7 @@
                   }),
                 ),
               ),
-              h('div', { className: 'bf-setting-row' },
+              !nativeView && h('div', { className: 'bf-setting-row' },
                 h('div', { className: 'bf-setting-info' },
                   h('label', { className: 'bf-setting-label', htmlFor: 'bf-provider' }, t('settings.subagentProvider')),
                   h('div', { className: 'bf-setting-desc' }, t('settings.subagentProviderHint')),
@@ -2024,7 +2038,7 @@
                   ),
                 ),
               ),
-              h('div', { className: 'bf-setting-row' },
+              !nativeView && h('div', { className: 'bf-setting-row' },
                 h('div', { className: 'bf-setting-info' },
                   h('div', { className: 'bf-setting-label' }, t('settings.briefTitle')),
                   h('div', { className: 'bf-setting-desc' }, state.repoBrief?.text
@@ -2450,9 +2464,10 @@
     }
 
     const accessChoices = [
-      { id: 'request', name: '请求批准', hint: '编辑工作区外的文件或访问网络前询问' },
-      { id: 'auto', name: '帮我批准', hint: '由 Codex 自动审查风险，必要时询问' },
-      { id: 'full', name: '完整访问权限', hint: '无需批准即可访问互联网和电脑上的任何文件' },
+      { id: 'read', name: '只读', hint: '仅读取文件，需要写入时请求批准' },
+      { id: 'request', name: '按需审批', hint: '编辑工作区外的文件或访问网络前询问' },
+      { id: 'auto', name: '自动审批', hint: '由 Codex 自动审查风险，必要时询问' },
+      { id: 'full', name: '完全访问', hint: '无需批准即可访问互联网和电脑上的任何文件' },
     ]
 
     function chatIcon(path) {
@@ -2461,30 +2476,35 @@
         h('path', { d: path }))
     }
 
-    function ReasoningCard({ caption, reasoning, onEffort, onModels }) {
-      const { levels, current, name, preferred, stellar } = reasoning
-      const hasPersistent = levels.includes('persistent') && levels.length > 2
+    function ReasoningCard({ caption, reasoning, onEffort, onModels, tier, onTier, prior }) {
+      const { levels, current, name, preferred, tiers, description } = reasoning
+      const hasPersistent = levels.includes('persistent')
+      const speeds = [{ id: 'default', name: '标准' }, ...tiers]
+      const speed = Math.max(0, speeds.findIndex(item => item.id === tier))
+      const next = speeds[(speed + 1) % speeds.length]
       const persistent = hasPersistent && current === 'persistent'
       const stops = hasPersistent ? levels.filter(level => level !== 'persistent') : levels
-      const prior = useRef(preferred)
-      // An unknown CLI default gets its own position until the user chooses a level.
-      const values = preferred ? stops : ['', ...stops]
-      const level = persistent ? (values.includes(prior.current) ? prior.current : stops.at(-1)) : current
-      const index = values.indexOf(level)
+      const values = stops
+      const level = persistent ? (values.includes(prior.current) ? prior.current : values.includes(preferred) ? preferred : stops.at(-1)) : current
+      const index = Math.max(0, values.indexOf(level))
       const max = values.length - 1
       function togglePersistent() {
         if (!persistent) prior.current = current
         onEffort(persistent ? level : 'persistent')
       }
       return h('div', { className: 'chat-options chat-effort', role: 'group', 'aria-label': '模型与思考强度', tabIndex: -1 },
-        h('strong', null, name),
+        tiers.length > 0 && h('button', { type: 'button', className: 'effort-speed',
+          title: [speeds[speed].name, speeds[speed].description, '切换到 ' + next.name].filter(Boolean).join(' · '),
+          'aria-label': '速度档位 ' + speeds[speed].name, 'aria-pressed': speed > 0, onClick: () => onTier(next.id) },
+          chatIcon('M14 2L4 14h7l-1 8 10-12h-7z'), speed > 0 && h('small', null, speeds[speed].name)),
+        h('strong', { title: description }, name),
         h('button', { type: 'button', onClick: onModels, title: '选择修复模型' },
           h('span', null, caption), chatIcon('M9 6l6 6-6 6')),
         h('div', { className: 'effort-controls' },
-          h('div', { className: 'effort-track', style: { '--progress': index / max } },
-            !stellar && h('div', { className: 'effort-ticks', 'aria-hidden': true },
+          max >= 0 && h('div', { className: 'effort-track', style: { '--progress': max ? index / max : 0 } },
+            h('div', { className: 'effort-ticks', 'aria-hidden': true },
               values.map((value, i) => h('i', { key: value, 'data-filled': i < index }))),
-            h('input', { type: 'range', min: 0, max, step: 1, value: index, autoFocus: true,
+            h('input', { type: 'range', min: 0, max, step: 1, value: index, autoFocus: true, title: description,
               'aria-label': '思考强度', 'aria-valuetext': name,
               onPointerDown: event => { event.currentTarget.dataset.pointer = '' },
               onKeyDown: event => { delete event.currentTarget.dataset.pointer },
@@ -2495,7 +2515,9 @@
             chatIcon('M12 12C9 8 8 8 6 8a4 4 0 1 0 0 8c2 0 3 0 6-4s4-4 6-4a4 4 0 1 1 0 8c-2 0-3 0-6-4'))))
     }
 
-    function ComposerMenu({ label, title, caption, choices, value, onChange, disabled, children, kind, reasoning, onEffort }) {
+    function ComposerMenu({ label, title, caption, choices, value, onChange, disabled, children, kind, reasoning, onEffort, tier, onTier }) {
+      const prior = useRef('')
+      const showCard = reasoning?.adjustable || reasoning?.tiers?.length
       const [open, setOpen] = useState(false)
       const [showModels, setShowModels] = useState(false)
       useEffect(() => { if (disabled) setOpen(false) }, [disabled])
@@ -2510,7 +2532,7 @@
         return () => document.removeEventListener('pointerdown', outside)
       }, [open])
       const close = () => { setOpen(false); button.current.focus() }
-      return h('div', { ref: root, className: 'chat-picker chat-' + kind, 'data-stellar': reasoning?.stellar,
+      return h('div', { ref: root, className: 'chat-picker chat-' + kind,
         onBlur: e => { if (!e.currentTarget.contains(e.relatedTarget)) setOpen(false) },
         onKeyDown: e => {
           if (open && e.key === 'Escape') {
@@ -2522,11 +2544,12 @@
         h('button', { ref: button, type: 'button', disabled, 'aria-label': label, 'aria-expanded': open && !disabled,
           'aria-description': summary, title: label + ' · ' + summary, 'data-full': kind === 'access' && value === 'full',
           onClick: () => { setShowModels(false); setOpen(!open) } },
+          tier && tier !== 'default' && h('i', { className: 'speed-badge', title: tier }, 'ϟ'),
           h('span', null, caption), name && h('strong', null, name)),
-        open && !disabled && (reasoning?.adjustable && !showModels
-          ? h(ReasoningCard, { caption, reasoning, onEffort, onModels: () => setShowModels(true) })
+        open && !disabled && (showCard && !showModels
+          ? h(ReasoningCard, { caption, reasoning, onEffort, tier, onTier, prior, onModels: () => setShowModels(true) })
           : h('div', { className: 'chat-options', role: 'group', 'aria-label': title, tabIndex: -1 },
-          reasoning?.adjustable
+          showCard
             ? h('button', { type: 'button', className: 'chat-model-back', autoFocus: true,
               onClick: () => setShowModels(false) }, chatIcon('M15 6l-6 6 6 6'), summary)
             : h('div', { className: 'chat-options-title' }, title),
@@ -2635,7 +2658,7 @@
         setWaiting(true)
         try { await submit(allow) } catch { setWaiting(false) }
       }
-      return h('section', { className: 'chat-approval', role: 'alert' },
+      return h('section', { className: 'chat-approval', role: 'dialog', 'aria-label': approval.title, 'aria-live': 'polite' },
         h('strong', null, approval.title),
         h('pre', null, approval.details),
         h('div', { className: 'bf-row' },
@@ -2813,6 +2836,7 @@
     }
 
     function ConversationPage({ bug, settings, ready, sessionId, cwd, t, onBack, load, call, postAction }) {
+      const showComposerOptions = !web
       const list = useRef(null)
       const input = useRef(null)
       const follow = useRef(true)
@@ -2824,31 +2848,36 @@
       const [reviewOpen, setReviewOpen] = useState(null)
       const [reviewTarget, setReviewTarget] = useState(null)
       const [draft, setDraft] = useState('')
+      const delivery = useRef(null)
       const [sending, setSending] = useState(false)
       const [completing, setCompleting] = useState(false)
       const [readError, setReadError] = useState('')
       const [sendError, setSendError] = useState('')
       const picker = useRef(null)
       const [files, setFiles] = useState([])
-      const access = bug.conversationAccess ?? 'request'
-      const [savingAccess, setSavingAccess] = useState(false)
-      async function setAccess(value) {
-        setSavingAccess(true)
-        const result = await call(API.conversationAccess, { key, conversationId, access: value })
-        setSavingAccess(false)
-        setSendError(result?.ok ? '' : '权限保存失败，请重试。')
-      }
-      const [model, setModel] = useState(settings.codexModel || '')
-      const [effort, setEffort] = useState(settings.codexReasoningEffort || '')
-      const { catalog, refresh } = useModelCatalog()
+      const [pending, setPending] = useState(null)
+      const [saving, setSaving] = useState(false)
+      const native = !!bug.native
+      const { catalog, refresh } = useModelCatalog(native || nativeView)
       const models = catalog?.models ?? []
+      const current = { ...catalog?.defaults, ...conversation?.threadSettings, ...pending }
+      const model = current.model || catalog?.defaultModel || ''
       const selected = models.find(item => item.id === model)
-      const defaultModel = models.find(item => item.id === catalog?.defaultModel)
-      const missing = model && catalog?.ok && !selected
-      const reasoning = reasoningFor(catalog, model, effort)
+      const missing = showComposerOptions && model && catalog?.ok && !selected
+      const reasoning = reasoningFor(catalog, model, current.effort)
+      const tier = current.serviceTier || 'default'
+      const access = current.access
+      const permissions = accessChoices.filter(choice => !catalog?.accessOptions || catalog.accessOptions.includes(choice.id))
+      const preferences = settings.threadBacked ? catalog?.desktop ?? {} : settings
+      const expanded = !preferences.conversationDetailMode || preferences.conversationDetailMode.startsWith('STEPS')
+      function choose(patch) {
+        setPending(prev => ({ ...prev, ...patch }))
+        setSendError('')
+      }
       function changeModel(id) {
-        setEffort(reasoningFor(catalog, id, reasoning.override).override)
-        setModel(id)
+        const next = reasoningFor(catalog, id, reasoning.current)
+        choose({ model: id, effort: next.override || next.preferred || '',
+          serviceTier: next.tiers.some(item => item.id === tier) ? tier : 'default' })
       }
       const voice = useDictation(input, setDraft, setSendError)
       const suggestions = useChatSuggestions(input, draft, setDraft, sending || voice.listening, sessionId, cwd, bug)
@@ -2856,6 +2885,27 @@
       const mode = conversation?.mode
       const status = conversation?.queued ? 'queued' : conversation?.status ?? bug.fix.status
       const active = status === 'running' || status === 'preparing'
+      const threadId = conversation?.threadId
+      const locked = conversation?.desktopLocked && mode === 'continue'
+      const stopping = active && !!conversation?.turnId && !conversation.external
+      useEffect(() => {
+        if (!pending || !threadId || saving || sending || conversation?.external || locked) return
+        const timer = setTimeout(async () => {
+          setSaving(true)
+          try {
+            await postJson(sessionId, cwd, API.threadSettings, {
+              key, conversationId, threadId, access: pending.access, serviceTier: pending.serviceTier,
+              codexModel: model, codexReasoningEffort: reasoning.adjustable ? reasoning.current : '',
+            })
+            setConversation(prev => prev && ({ ...prev, threadSettings: { ...prev.threadSettings, ...pending } }))
+          } catch (error) { setSendError(error.message) }
+          finally {
+            setPending(value => value === pending ? null : value)
+            setSaving(false)
+          }
+        }, 220)
+        return () => clearTimeout(timer)
+      }, [pending, threadId, key, conversationId, model, reasoning.current, saving, sending, conversation?.external, locked])
       const changes = useMemo(() => {
         // The log and the project poll independently. Wait for the final file revision.
         if (active || status !== bug.fix.status || !Array.isArray(bug.fix.files)) return []
@@ -2871,7 +2921,7 @@
       }
 
       useEffect(() => {
-        input.current.focus()
+        input.current?.focus()
       }, [])
 
       useEffect(() => {
@@ -2880,13 +2930,16 @@
       }, [key, conversationId])
 
       useEffect(() => {
-        if (sending) return
+        if (sending || saving) return
         const controller = new AbortController()
         const { signal } = controller
-        let timer
-        async function poll() {
+        let timer, polling = false, refreshingState = false
+        async function poll(wait = false) {
+          if (polling || signal.aborted) return
+          clearTimeout(timer)
+          polling = true
           try {
-            const query = queryString({ sessionId, cwd, key, conversationId, cursor: cursor.current })
+            const query = queryString({ sessionId, cwd, key, conversationId, cursor: cursor.current, wait: wait ? '1' : undefined })
             const response = await localFetch(API.conversation + '?' + query, { signal })
             const data = await response.json()
             if (signal.aborted) return
@@ -2897,28 +2950,55 @@
               return
             }
             if (!response.ok || !data.ok) throw Error(data.error || '对话加载失败')
+            // load() replaces the previous state request. Fast thread updates
+            // must not repeatedly cancel the refresh that supplies review files.
+            if (!data.external && !refreshingState &&
+                (data.status !== bug.fix.status || data.endedAt && data.endedAt !== bug.fix.endedAt)) {
+              refreshingState = true
+              void load().finally(() => { refreshingState = false })
+            }
             cursor.current = data.version
             setReadError('')
             setConversation(prev => {
               if (prev?.version === data.version && prev.mode === data.mode && prev.status === data.status &&
-                  prev.approval?.id === data.approval?.id &&
+                  JSON.stringify(prev.approval) === JSON.stringify(data.approval) && prev.turnId === data.turnId && prev.external === data.external &&
+                  JSON.stringify(prev.clientApproval) === JSON.stringify(data.clientApproval) &&
+                  prev.desktopLocked === data.desktopLocked && prev.sandboxFailure === data.sandboxFailure &&
+                  prev.liveDiff === data.liveDiff && prev.pendingClientMessage === data.pendingClientMessage &&
+                  JSON.stringify(prev.threadSettings) === JSON.stringify(data.threadSettings) &&
                   JSON.stringify(prev.contextUsage) === JSON.stringify(data.contextUsage) &&
                   prev.followUps?.length === data.followUps?.length &&
                   !data.followUps?.some((item, i) => item.id !== prev.followUps[i].id) &&
                   prev.baseBranch === data.baseBranch && prev.landed === data.landed && prev.branch === data.branch && prev.error === data.error && prev.threadId === data.threadId && prev.runningTool === data.runningTool) return prev
-              const messages = data.append
+              const messages = Number.isInteger(data.replaceFrom)
+                ? [...(prev?.messages ?? []).slice(0, data.replaceFrom), ...data.messages]
+                : data.append
                 ? mergeConversationMessages(prev?.messages ?? [], data.messages)
                 : (data.messages ?? prev?.messages ?? []).filter(item => item?.role !== 'step-update')
               return { ...data, messages }
             })
+            if (settings.threadBacked && data.threadId && data.version?.startsWith(data.threadId + '-')) {
+              polling = false
+              timer = setTimeout(() => poll(true), 60)
+              return
+            }
           } catch (error) {
             if (!signal.aborted) setReadError(error.message)
           }
-          if (!signal.aborted) timer = setTimeout(poll, active ? 500 : 1200)
+          polling = false
+          if (!signal.aborted) timer = setTimeout(poll, active ? 350 : 1500)
         }
+        const focus = () => { if (!document.hidden) void poll() }
+        window.addEventListener('focus', focus)
+        document.addEventListener('visibilitychange', focus)
         void poll()
-        return () => { controller.abort(); clearTimeout(timer) }
-      }, [key, conversationId, cwd, sessionId, sending, active, bug.fix.status, load])
+        return () => {
+          controller.abort()
+          clearTimeout(timer)
+          window.removeEventListener('focus', focus)
+          document.removeEventListener('visibilitychange', focus)
+        }
+      }, [key, conversationId, cwd, sessionId, sending, saving, active, bug.fix.status, bug.fix.endedAt, load, settings.threadBacked])
 
       const timeline = useMemo(() => groupTimelineEntries(conversation?.messages, active), [conversation?.messages, active])
       const hasRunningStep = timeline.some(entry => entry.type === 'step-group' && entry.running)
@@ -2936,7 +3016,8 @@
         setFiles(next)
         setSendError('')
       }
-      const approval = conversation?.approval
+      const approval = !conversation?.external && conversation?.approval?.id ? conversation.approval : null
+      const clientApproval = conversation?.external && (conversation.clientApproval ?? conversation.approval)
       async function decide(allow) {
         setSendError('')
         try {
@@ -2946,7 +3027,7 @@
           throw error
         }
       }
-      const followUpMode = settings.followUpMode === 'steer' ? 'steer' : 'queue'
+      const followUpMode = preferences.followUpMode === 'steer' ? 'steer' : 'queue'
       const opposite = followUpMode === 'queue' ? 'steer' : 'queue'
       const followUpHint = text(t, 'chat.followUpHint', { mode: t('chat.' + followUpMode), opposite: t('chat.' + opposite) })
       async function manageFollowUp(id, action) {
@@ -2960,7 +3041,14 @@
           setSending(false)
         }
       }
-      const canSend = !savingAccess && !sending && !readError && !missing && !voice.listening && ready &&
+      async function interrupt() {
+        setSending(true)
+        try {
+          await postAction(API.interrupt, { key, conversationId, turnId: conversation.turnId })
+        } catch (error) { setSendError(error.message) }
+        finally { setSending(false) }
+      }
+      const canSend = !locked && !saving && !sending && !readError && !missing && !voice.listening && ready &&
         ['start', 'continue', 'steer'].includes(mode) && (draft.trim() !== '' || files.length > 0)
       async function send(override = false) {
         if (!canSend) return
@@ -2968,14 +3056,29 @@
         setSending(true)
         setSendError('')
         try {
+          // Retain the ID across a failed HTTP response for the same draft.
+          let requestId
+          if (settings.threadBacked && action !== 'steer' && action !== 'queue') {
+            const previous = delivery.current
+            if (!previous || previous.conversationId !== conversationId || previous.draft !== draft || previous.files !== files) {
+              delivery.current = { conversationId, draft, files, id: crypto.randomUUID() }
+            }
+            requestId = delivery.current.id
+          }
           const uploads = await Promise.all(files.map(encodeChatFile))
           await postAction(API.message, {
-            key, conversationId, text: draft, mode: action, files: uploads, access, codexModel: model,
-            // A resumed thread can retain the last turn's override. Send the displayed
-            // default too when the catalog confirms it is adjustable.
-            codexReasoningEffort: catalog?.ok ? (reasoning.adjustable ? reasoning.current : '') : undefined,
+            key, conversationId, requestId, text: draft, mode: action, files: uploads,
+            ...(showComposerOptions && {
+              access: pending?.access,
+              codexModel: model, serviceTier: selected?.serviceTiers?.length ? tier : undefined,
+              // A resumed thread can retain the last turn's override. Send the displayed
+              // default too when the catalog confirms it is adjustable.
+              codexReasoningEffort: catalog?.ok ? (reasoning.adjustable ? reasoning.current : '') : undefined,
+            }),
           })
+          delivery.current = null
           follow.current = true
+          setPending(null)
           setFiles([])
           setDraft('')
         } catch (error) {
@@ -2985,7 +3088,8 @@
           input.current?.focus()
         }
       }
-      const hint = !ready ? t('settings.required')
+      const hint = clientApproval ? '审批在客户端处理，结果会自动同步到这里。'
+        : conversation?.external ? conversation.error : !ready ? t('settings.required')
         : mode === 'steer' ? followUpHint
         : status === 'queued' ? '已加入自动修复队列，空出并行名额后会自动开始。'
         : mode === 'busy' ? '任务处理中，关闭窗口后仍会继续。'
@@ -2993,7 +3097,7 @@
         : mode === 'applied' ? '请先合并到基线或撤回该修复，再继续修改。'
         : settings.autoApply ? 'AI 在独立工作区修改代码，自动应用到本地基线分支 ' + settings.baseBranch + '，不推送。'
         : '确认后将修复应用到本地基线分支 ' + settings.baseBranch + '，不推送。'
-      const canCompleteManual = mode && mode !== 'busy' && !active && !sending && !completing && !approval &&
+      const canCompleteManual = !native && mode && mode !== 'busy' && !active && !sending && !completing && !approval &&
         !['applied', 'merged', 'resolved', 'conflict', 'queued'].includes(status) &&
         (Boolean(bug.fix.worktree) || status !== 'idle')
       async function completeManualFix() {
@@ -3018,8 +3122,10 @@
             chatIcon('M20 12H4m7-7-7 7 7 7'), '返回缺陷列表'),
           h('div', { className: 'chat-title' },
             h('div', { className: 'bf-row' },
-              h('h2', { id: 'chat-heading' }, '对话详情', bug.id && '  #' + bug.id),
-              h(StatusBadge, { status, t })),
+              h('h2', { id: 'chat-heading' }, native ? '修复记录' : '对话详情', bug.id && '  #' + bug.id),
+              h(StatusBadge, { status, t }),
+              active && conversation && h('span', { className: 'chat-owner' },
+                native ? 'ChatGPT 执行' : conversation.external ? '客户端执行' : '对话详情执行', (approval || clientApproval) && (clientApproval?.inferred ? ' · 请查看审批' : ' · 待审批'))),
             h('div', { title: bug.title }, bug.title),
             (conversation?.branch || conversation?.landed) && h('div', { title: conversation.landed || '任务分支 ' + conversation.branch },
               status === 'merged' && conversation.landed
@@ -3043,12 +3149,12 @@
             follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 50
           } },
           !conversation && h('div', { className: 'chat-empty' }, readError ? '连接中断，正在自动重试…' : '正在读取对话…'),
-          timeline.length === 0 && conversation && !active && !changes.length && h('div', { className: 'chat-empty' }, '告诉 AI 要修改什么，也可以先提问。'),
+          !native && timeline.length === 0 && conversation && !active && !changes.length && h('div', { className: 'chat-empty' }, '告诉 AI 要修改什么，也可以先提问。'),
           timeline.map(entry => entry.type === 'step-group'
             ? h(ExecutionStepGroup, {
               key: entry.groupKey,
               group: entry,
-              expanded: groupOpen[entry.groupKey] ?? true,
+              expanded: groupOpen[entry.groupKey] ?? expanded,
               onToggleGroup: () => setGroupOpen(prev => ({ ...prev, [entry.groupKey]: !(prev[entry.groupKey] ?? true) })),
               stepOpen,
               onToggleStep: id => setStepOpen(prev => ({ ...prev, [id]: !prev[id] })),
@@ -3056,14 +3162,26 @@
             : h('div', { key: entry.key, className: 'chat-message chat-' + entry.role,
               'aria-label': entry.role === 'user' ? '我' : entry.role === 'error' ? '调用失败' : 'AI' }, entry.text)),
           changes.length > 0 && h(ChangeSummary, { key: revision, changes, openReview }),
-          conversation && active && !readError && !approval && !hasRunningStep && h(ConversationActivity, {
+          conversation && active && !readError && !approval && !clientApproval && !hasRunningStep && h(ConversationActivity, {
             command: conversation.runningTool, preparing: status === 'preparing',
           })),
-        h('div', { className: 'chat-composer' },
+        native ? h('div', { className: 'chat-composer' },
+          h('div', { className: 'chat-hint' }, '这里显示原生会话回报的进度和结果。请在 ChatGPT 中继续对话、审批或停止任务。'))
+          : h('div', { className: 'chat-composer' },
           approval && h(ApprovalPrompt, { key: approval.id, approval, submit: decide }),
-          (sendError || readError || (status === 'pending' && conversation?.error)) &&
+          clientApproval && h('div', { className: 'chat-client-status', role: 'status' },
+            h('span', null, clientApproval.title, clientApproval.details && ' · ' + clientApproval.details),
+            h('a', { href: 'codex://threads/' + encodeURIComponent(threadId) }, '在 Codex 中查看并审批')),
+          conversation?.sandboxFailure && h('div', { className: 'chat-sandbox-error', role: 'alert' },
+            'Windows 沙箱未能启动命令（CreateProcessWithLogonW）。',
+            conversation.external ? '本轮结束后，可在这里继续执行。' : '请检查沙箱配置后重试。'),
+          locked && h('div', { className: 'chat-binding' }, '原会话仍被 Codex 占用。可继续编辑草稿，释放后请手动发送。'),
+          (sendError || readError || (['pending', 'failed', 'stopped'].includes(status) && conversation?.error &&
+            conversation.messages?.at(-1)?.text !== conversation.error)) &&
             h('div', { role: 'alert', className: 'bf-field-error' }, sendError || readError || conversation.error),
           missing && h('div', { role: 'alert', className: 'bf-field-error' }, '已选模型不在修复模型列表中，请重新选择。'),
+          conversation?.pendingClientMessage && h('div', { className: 'chat-queue', 'aria-live': 'polite' },
+            h('div', null, h('small', null, '客户端排队中'), h('span', null, conversation.pendingClientMessage))),
           conversation?.followUps?.length > 0 && h('div', { className: 'chat-queue', 'aria-live': 'polite' },
             conversation.followUps.map(item => h('div', { key: item.id },
               h('small', null, t('status.queued')),
@@ -3088,9 +3206,9 @@
             onKeyDown: e => {
               if (e.nativeEvent.isComposing || e.keyCode === 229) return
               suggestions.onKeyDown(e)
-              if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.nativeEvent.isComposing) {
+              if (!e.defaultPrevented && e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                 e.preventDefault()
-                void send(true)
+                void send(e.ctrlKey || e.metaKey)
               }
             } }),
           suggestions.popup,
@@ -3099,23 +3217,32 @@
               onChange: e => { addFiles(e.target.files); e.target.value = '' } }),
             h('button', { type: 'button', className: 'chat-icon', 'aria-label': '添加文件', disabled: sending,
               title: '添加文件（单次合计最多 20 MiB）', onClick: () => picker.current.click() }, chatIcon('M12 4v16M4 12h16')),
-            h(ComposerMenu, { kind: 'access', label: '访问权限', title: '如何批准 Codex 操作？',
-              caption: accessChoices.find(item => item.id === access).name,
-              choices: accessChoices, value: access, onChange: setAccess, disabled: sending || savingAccess }),
-            h('button', { type: 'button', className: 'chat-icon chat-mic', disabled: sending, 'aria-pressed': voice.listening,
-              'aria-label': voice.listening ? '停止语音识别' : '语音识别', onClick: voice.toggle,
-              title: voice.listening ? '停止语音识别' : '语音输入（普通话，浏览器可能使用在线识别服务）' },
-              chatIcon(voice.listening ? 'M6 6h12v12H6z' : 'M9 5a3 3 0 0 1 6 0v6a3 3 0 0 1-6 0zM5 10v1a7 7 0 0 0 14 0v-1M12 18v4')),
-            settings.showContextUsage !== false && h(ContextRing, { usage: conversation?.contextUsage, t }),
-            h(ComposerMenu, { kind: 'model', label: '缺陷修复模型', title: '选择修复模型',
-              caption: compactModelName(selected?.name || model || defaultModel?.name || '默认模型'),
-              choices: [{ id: '', name: '跟随 Codex 默认', hint: defaultModel?.name }, ...models],
-              value: model, onChange: changeModel, disabled: sending, reasoning, onEffort: setEffort },
+            showComposerOptions && h(ComposerMenu, { kind: 'access', label: '访问权限', title: '如何批准 Codex 操作？',
+              caption: accessChoices.find(item => item.id === access)?.name || '客户端权限',
+              choices: permissions, value: access, onChange: access => choose({ access }),
+              disabled: sending || conversation?.external || !permissions.length }),
+            h('span', { className: 'chat-spacer' }),
+            showComposerOptions && preferences.showContextUsage !== false && h(ContextRing, { usage: conversation?.contextUsage, t }),
+            showComposerOptions && h(ComposerMenu, { kind: 'model', label: '缺陷修复模型', title: '选择修复模型',
+              caption: compactModelName(selected?.name || model || '模型'),
+              choices: models.map(item => ({ ...item, hint: item.description })),
+              value: model, onChange: changeModel, disabled: sending || conversation?.external, reasoning,
+              onEffort: effort => choose({ effort }), tier, onTier: serviceTier => choose({ serviceTier }) },
               catalog?.error && h('small', null, catalog.error),
               h('button', { type: 'button', 'aria-disabled': !catalog, onClick: catalog ? refresh : undefined },
                 catalog ? '刷新模型' : '加载中…')),
-            h('button', { type: 'button', className: 'chat-icon chat-send', disabled: !canSend, onClick: () => send(),
-              'aria-label': sending ? '发送中' : '发送', title: mode === 'steer' ? followUpHint : '发送 (Ctrl + Enter)' }, chatIcon('M12 20V4M5 11l7-7 7 7')))),
+            showComposerOptions && h('button', { type: 'button', className: 'chat-icon chat-mic', disabled: sending, 'aria-pressed': voice.listening,
+              'aria-label': voice.listening ? '停止语音识别' : '语音识别', onClick: voice.toggle,
+              title: voice.listening ? '停止语音识别' : '语音输入（普通话，浏览器可能使用在线识别服务）' },
+              chatIcon(voice.listening ? 'M6 6h12v12H6z' : 'M9 5a3 3 0 0 1 6 0v6a3 3 0 0 1-6 0zM5 10v1a7 7 0 0 0 14 0v-1M12 18v4')),
+            stopping && canSend && h('button', { type: 'button', className: 'chat-icon chat-follow-send',
+              title: followUpHint, 'aria-label': t('chat.' + followUpMode), onClick: () => send() }, chatIcon('M12 20V4M5 11l7-7 7 7')),
+            h('button', { type: 'button', className: 'chat-icon chat-send',
+              disabled: stopping ? sending : !canSend && (sending || !!draft.trim() || files.length > 0 || voice.listening || conversation?.external),
+              onClick: stopping ? interrupt : canSend ? () => send() : voice.toggle,
+              'aria-label': stopping ? '停止' : sending ? '发送中' : canSend ? '发送' : '语音输入',
+              title: stopping ? '停止当前轮次' : !canSend ? '语音输入' : mode === 'steer' ? followUpHint : '发送 (Enter)' },
+              chatIcon(stopping ? 'M6 6h12v12H6z' : canSend ? 'M12 20V4M5 11l7-7 7 7' : 'M4 10v4M8 6v12M12 3v18M16 7v10M20 10v4')))),
           h('div', { className: 'chat-hint', role: 'status' }, voice.listening ? '正在聆听… ' + voice.preview : hint)),
         h('aside', { id: 'chat-review', hidden: !reviewOpen, 'aria-label': '代码复核' },
           reviewOpen !== null && (changes.length ? h(ReviewPanel, { key: revision, changes, sessionId, cwd, bugKey: key, t,
@@ -3128,7 +3255,28 @@
      * @param {object} props - block facts.
      * @returns {object} element.
      */
-    function BugBlock({ bug, t, busy, ready, settings, integrationActive, sessionId, cwd, onFix, onStopOne, onRetry, onMerge, onDiscard, onMarkFixed, onDelete, onWithdraw, onContinue, onEditDefect, onConversation, showReply, queued, stopping }) {
+    function NativeRequest({ project, bugs }) {
+      const [copied, setCopied] = useState(false)
+      const [fallback, setFallback] = useState('')
+      const single = bugs.length === 1
+      const request = '请使用 Git 缺陷修复台插件，在 ChatGPT 原生会话中' +
+        (single ? (bugs[0].native === 'bound' ? '继续修复' : '修复') : '为每个缺陷分别新建独立会话并修复') +
+        '，完成后回报差异和测试结果，等待我审查。项目和缺陷 key 为 ' +
+        JSON.stringify({ project, keys: bugs.map(item => item.key) })
+      async function copy() {
+        try {
+          await navigator.clipboard.writeText(request)
+          setCopied(true)
+          setTimeout(() => setCopied(false), 2500)
+        } catch { setFallback(request) }
+      }
+      return h(React.Fragment, null,
+        h(Button, { variant: 'soft', onClick: copy, title: '复制后粘贴到 ChatGPT 会话中发送' },
+          copied ? '已复制，请在 ChatGPT 发送' : single ? '复制修复请求' : '复制批量请求（' + bugs.length + '）'),
+        fallback && h('textarea', { className: 'bf-textarea', readOnly: true, value: fallback, onFocus: e => e.target.select() }))
+    }
+
+    function BugBlock({ bug, onRelease, t, busy, ready, settings, integrationActive, sessionId, cwd, onFix, onStopOne, onRetry, onMerge, onDiscard, onMarkFixed, onDelete, onWithdraw, onContinue, onEditDefect, onConversation, showReply, queued, stopping }) {
       const fix = bug.fix
       const status = queued ? 'queued' : fix.status
       const isHandled = status === 'applied' || status === 'merged' || status === 'discarded' || status === 'resolved'
@@ -3165,28 +3313,31 @@
       const now = useTick(running)
       const meta = STATUS_META[status] ?? STATUS_META.idle
       const id = bug.id !== '' ? `#${bug.id}` : t('bug.noId')
-      const canStart = STARTABLE.has(status) && !busy
+      const native = nativeView || !!bug.native
+      const canStart = !native && STARTABLE.has(status) && !busy
       const canEditDefect = (status === 'idle' || status === 'stopped' || status === 'failed') && !busy
       const canApply = (status === 'done' || status === 'pending') && (fix.commitSha || fix.worktree) && !busy
-      const canRetry = (status === 'question' || status === 'failed' || status === 'stopped' || status === 'done' || status === 'pending' || status === 'resolved'
+      const canRetry = !native && (status === 'question' || status === 'failed' || status === 'stopped' || status === 'done' || status === 'pending' || status === 'resolved'
         || (status === 'merged' && integrationActive !== true)) && !busy
       const canDiscard = !busy && (['done', 'question', 'failed', 'stopped', 'pending'].includes(status)
         || (STARTABLE.has(status) && fix.hasDiscardedConversation))
-      const canMarkFixed = (status === 'idle' || status === 'stopped' || status === 'failed' || status === 'question') && !busy
+      const canMarkFixed = !native && (status === 'idle' || status === 'stopped' || status === 'failed' || status === 'question') && !busy
       const canDelete = !queued && !running && status !== 'applied' && status !== 'conflict' && !busy
       const canWithdraw = status === 'applied' && integrationActive === true && !busy
       const headingId = `bf-bug-${bug.key}-title`
-      const verifyOn = settings.verify === true && (fix.verificationVerdict === 'pass' || fix.verificationVerdict === 'fail' || fix.verification !== '')
-      const showApplyHint = status === 'done' && settings.autoApply === false
+      const verifyOn = (bug.native || settings.verify === true) && (fix.verificationVerdict === 'pass' || fix.verificationVerdict === 'fail' || fix.verification !== '')
+      const showApplyHint = status === 'done' && (bug.native || settings.autoApply === false)
       const resultSummary = status === 'done' || status === 'applied' || status === 'merged' ? fix.summary.trim() : ''
       function openConversation(event) {
         event.stopPropagation()
         onConversation(bug.conversationId)
       }
-      const chatButton = h(Button, { onClick: openConversation }, '对话详情')
-      const replyButton = showReply && h(Button, {
-        variant: 'primary', onClick: openConversation, title: '打开对话详情处理' + (status === 'question' ? '提问' : '审批'),
-      }, chatIcon('M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-5 3v-3a2 2 0 0 1-1-2V6a2 2 0 0 1 2-2zM8 9h8M8 13h5'), '待用户回复')
+      const chatButton = native
+        ? bug.native && h(Button, { onClick: openConversation }, '修复记录')
+        : h(Button, { onClick: openConversation }, '对话详情')
+      const replyButton = !native && showReply && h(Button, {
+        variant: 'primary', onClick: openConversation, title: bug.external ? '查看客户端审批状态' : '打开对话详情处理' + (status === 'question' ? '提问' : '审批'),
+      }, chatIcon('M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-5 3v-3a2 2 0 0 1-1-2V6a2 2 0 0 1 2-2zM8 9h8M8 13h5'), bug.external ? '客户端审批' : '待用户回复')
       if (collapsed) {
         return h('article', { className: `bf-bug bf-bug--${meta.tone} bf-bug--compact`, 'data-bug-key': bug.key, 'aria-labelledby': headingId },
           h('div', {
@@ -3240,18 +3391,23 @@
           replyButton,
           verifyOn && h(Tag, {
             tone: fix.verificationVerdict === 'fail' ? 'danger' : (fix.verificationVerdict === 'pass' ? 'success' : 'muted'),
-          }, t(fix.verificationVerdict === 'pass' ? 'bug.verificationPass' : (fix.verificationVerdict === 'fail' ? 'bug.verificationFail' : 'bug.verificationNone'))),
+          }, bug.native ? ({ pass: '验证通过', fail: '验证失败' }[fix.verificationVerdict] || '待核实')
+            : t(fix.verificationVerdict === 'pass' ? 'bug.verificationPass' : (fix.verificationVerdict === 'fail' ? 'bug.verificationFail' : 'bug.verificationNone'))),
           running && h('span', { className: 'bf-muted bf-inline-note' }, text(t, 'bug.elapsed', { time: duration(now - (fix.startedAt || now)) })),
           fix.attempt > 1 && h('span', { className: 'bf-muted bf-inline-note' }, text(t, 'bug.attempt', { count: fix.attempt })),
         ),
         h('div', { className: 'bf-row bf-bug-actions', onClick: event => event.stopPropagation() },
             chatButton,
-            running && h(Button, {
+            nativeView && !running && !queued && (bug.native || (status === 'idle' && !bug.desktopThreadId)) &&
+              h(NativeRequest, { project: cwd, bugs: [bug] }),
+            nativeView && bug.native === 'bound' && h(Button, { variant: 'ghost', disabled: busy,
+              onClick: () => onRelease(bug) }, '解除绑定'),
+            !native && running && h(Button, {
               variant: liveOpen ? 'primary' : undefined,
               onClick: () => setLiveOpen(value => !value),
               ariaLabel: `${liveOpen ? t('action.hideLiveView') : t('action.liveView')} ${id}`,
             }, liveOpen ? t('action.hideLiveView') : t('action.liveView')),
-            (running || queued) && h(Button, {
+            !native && (running || queued) && !bug.external && h(Button, {
               variant: 'danger',
               disabled: busy || stopping,
               onClick: () => onStopOne(bug),
@@ -3351,6 +3507,8 @@
         (confirmRetry || confirmDiscard || confirmWithdraw) && h('div', { className: 'bf-banner bf-banner--warn', role: 'alert' },
           t(confirmWithdraw ? 'action.withdrawHint' : 'action.retryHintChanges')),
         h('h3', { id: headingId, className: 'bf-bug-title', title: bug.title }, bug.title),
+        native && (bug.native || status !== 'idle') && h('div', { className: 'bf-muted' },
+          bug.native === 'bound' ? 'ChatGPT 原生会话 · 请在原会话继续' : bug.native ? '工作区已保留，可在新会话接手' : '此任务请在网页端继续'),
         (bug.registeredAt !== '' || fix.baseBranch !== '') && h('div', { className: 'bf-bug-meta' },
           bug.registeredAt !== '' && h('span', null, `${t('bug.registeredAt')} ${bug.registeredAt}`),
           fix.baseBranch !== '' && h('span', null, `${t('bug.baseBranch')} ${fix.baseBranch}`),
@@ -3512,7 +3670,8 @@
             ),
           ),
         ),
-        status === 'question' && h('div', { className: 'bf-question', role: 'group', 'aria-label': t('bug.questionTitle') },
+        native && status === 'question' && h('div', { className: 'bf-question bf-pre' }, fix.detail),
+        !native && status === 'question' && h('div', { className: 'bf-question', role: 'group', 'aria-label': t('bug.questionTitle') },
           h('div', { className: 'bf-question-title' }, t('bug.questionTitle')),
           h('div', { className: 'bf-question-body bf-pre' }, fix.detail === '' ? '（AI 没有提供疑问说明）' : fix.detail),
           h('label', { className: 'bf-guidance' },
@@ -3570,7 +3729,8 @@
         (status === 'failed' || status === 'stopped' || status === 'pending' || status === 'conflict') && (fix.error !== '' || fix.detail !== '') && h('div', {
           className: `bf-bug-note bf-bug-note--${meta.tone}`,
         }, fix.error !== '' ? fix.error : fix.detail),
-        status === 'conflict' && h('div', { className: 'bf-muted' }, t('merge.title')),        showApplyHint && h('div', { className: 'bf-muted' }, t('bug.autoApplyOff')),
+        status === 'conflict' && h('div', { className: 'bf-muted' }, t('merge.title')),
+        showApplyHint && h('div', { className: 'bf-muted' }, bug.native ? '请在「修复记录」中审查差异，确认后应用到基线分支。' : t('bug.autoApplyOff')),
         h('button', {
           type: 'button',
           className: 'bf-detail-toggle',
@@ -3695,6 +3855,19 @@
           if (!proj?.cwd || proj.exists === false) return
           const keepTab = options?.keepTab === true
           const isSame = cwd && proj.cwd.toLowerCase() === cwd.toLowerCase()
+          if (nativeView && !isSame) {
+            setSwitchingProject(true)
+            try {
+              const response = await fetch('projects/native-open', { method: 'POST', body: JSON.stringify({ id: proj.id }) })
+              const result = await response.json()
+              if (!response.ok || !result.href) throw Error(result.error || '无法切换原生项目')
+              location.assign(result.href)
+            } catch (error) {
+              setSwitchingProject(false)
+              setActionError(error.message)
+            }
+            return
+          }
           if (web) {
             if (isSame) {
               if (!keepTab) setActiveTab('bugfix')
@@ -3893,7 +4066,7 @@
         const repo = data?.repo
         const mergeBug = merge === null ? undefined : bugs.find(bug => bug.key === merge.key)
         const filtersActive = query.trim() !== '' || statusFilter !== 'all'
-        const idleVisible = filtered.filter(bug => bug.fix.status === 'idle')
+        const idleVisible = filtered.filter(bug => bug.fix.status === 'idle' && (!nativeView || !bug.desktopThreadId))
         const idleAll = bugs.filter(bug => bug.fix.status === 'idle')
         const applyableCount = batch.activeKeys?.length ? 0 : bugs.filter(bug => (bug.fix.status === 'done' || bug.fix.status === 'pending') && (bug.fix.commitSha || bug.fix.worktree)).length
 
@@ -4242,7 +4415,7 @@
               ),
               integrationActive && resetIntegrationConfirm && h('div', { className: 'bf-muted bf-integration-hint' }, t('integration.resetHint')),
             )
-            : h('div', { className: 'bf-muted bf-integration-hint' }, settings.autoApply ? t('settings.autoApplyHint') : t('integration.none')),
+            : h('div', { className: 'bf-muted bf-integration-hint' }, nativeView ? 'ChatGPT 原生修复 · 每个缺陷使用独立会话。复制请求到 ChatGPT 发送，在这里查看进度、审查差异并手动应用。' : settings.autoApply ? t('settings.autoApplyHint') : t('integration.none')),
           Array.isArray(data?.cleanupWarnings) && data.cleanupWarnings.length > 0 && h('div', { className: 'bf-banner bf-banner--warn', role: 'alert', style: { flexDirection: 'column', alignItems: 'stretch', gap: '6px' } },
             h('div', { className: 'bf-row bf-row--between' },
               h('strong', null, t('cleanup.title')),
@@ -4263,14 +4436,14 @@
           ),
           h('div', { className: 'bf-row bf-row--between bf-filters' },
             h('div', { className: 'bf-row bf-row--tight' },
-              h('button', {
+              nativeView ? idleVisible.length > 1 && h(NativeRequest, { project: cwd, bugs: idleVisible }) : h('button', {
                 type: 'button',
                 className: 'bf-btn bf-btn--primary',
                 disabled: busy || !ready || batch.running === true || idleVisible.length === 0,
                 title: !ready ? t('setup.title') : (idleVisible.length === 0 ? t('batch.none') : (batch.running === true ? t('batch.hint') : t('batch.startHint'))),
                 onClick: onStartBatch,
               }, text(t, filtersActive ? 'batch.scopeFiltered' : 'batch.scopeAll', { count: idleVisible.length })),
-              ((counts.preparing ?? 0) + (counts.running ?? 0) > 0 || batch.running === true) && h(Button, { variant: 'danger-solid', onClick: onStop }, t('action.stop')),
+              !nativeView && (bugs.some(bug => !bug.native && ['running', 'preparing'].includes(bug.fix.status)) || batch.running === true) && h(Button, { variant: 'danger-solid', onClick: onStop }, t('action.stop')),
               applyableCount > 0 && merge === null && batch.running !== true && !batch.activeKeys?.length && (counts.preparing ?? 0) + (counts.running ?? 0) === 0 && h(Button, {
                 disabled: busy || !ready,
                 onClick: onApplyAll,
@@ -4336,10 +4509,11 @@
                 : null
             }),
             !ready && h(React.Fragment, null,
-              h('span', { className: 'bf-muted' }, t('settings.required')),
+              h('span', { className: 'bf-muted' }, nativeView && data?.repo.branch && !settings.baseBranch
+                ? '首次接手时将使用当前分支 ' + data.repo.branch + ' 作为基线。' : t('settings.required')),
               h('button', { type: 'button', className: 'bf-detail-toggle', onClick: () => setActiveTab('settings') }, '前往设置'),
             ),
-          ready && h('span',{className:'bf-muted'},'优先使用本机 Codex CLI，无法调用时使用 .codex 中的 API Key（可能单独计费）。仅在可信项目中运行，相关代码和缺陷内容会提供给模型。'),
+          ready && h('span',{className:'bf-muted'},executionNotice),
           ),
           batch.running === true && h('div', { className: 'bf-progress' },
             h('div', { className: 'bf-progress-text' }, text(t, 'batch.running', {
@@ -4381,12 +4555,11 @@
               key: bug.conversationId,
               queued: batch.queuedKeys?.includes(bug.key),
               stopping: batch.stoppingKeys?.includes(bug.key),
-              onConversation: async id => {
-                if (bug.conversationAccess == null) {
-                  const result = await call(API.conversationAccess, { key: bug.key, conversationId: id })
-                  if (!result?.ok) return
+              onConversation: setConversationId,
+              onRelease: item => {
+                if (window.confirm('请先确认原 ChatGPT 会话已停止编辑。解除绑定会保留工作区，原会话将无法继续回报本轮结果。确定解除？')) {
+                  void call(API.native, { action: 'release', key: item.key, conversationId: item.conversationId, attempt: item.fix.attempt }, '已解除绑定，工作区已保留')
                 }
-                setConversationId(id)
               },
               showReply: !chatBug && (bug.fix.status === 'question' || batch.approvalKeys?.includes(bug.key)),
               bug,
@@ -4445,7 +4618,7 @@
               busy,
               onSave: saveSettings,
               onRescan: () => { void call(API.rescan, {}, t('notice.rescanned')) },
-              onRefreshBrief: () => { void call(API.briefRefresh, {}, t('notice.briefRefreshed')) },
+              onRefreshBrief: nativeView ? undefined : () => { void call(API.briefRefresh, {}, t('notice.briefRefreshed')) },
               incomplete: !ready || !data.settingsConfigured,
               projects,
               activeProjectCwd: cwd,
@@ -5031,7 +5204,7 @@
       const res = await fetch('project')
       if (!res.ok) throw Error('工作台已关闭，请重新打开。')
       const {cwd,id,layout,projects,apiVersion} = await res.json()
-      outdatedWorker = Boolean(cwd) && !(apiVersion >= 11)
+      outdatedWorker = Boolean(cwd) && !(apiVersion >= 12)
       // Existing web tabs can still point to a worker started before installation.
       // Reopen only the bound project. A busy worker keeps its URL and can still be stopped.
       if (web && outdatedWorker) {

@@ -7,6 +7,7 @@ import path from 'node:path'
 import {resolveRepo} from './lib/git.js'
 import {projectApiVersion,sessionFile,serve} from './server.js'
 import {checkLogin} from './codex.js'
+import {nativeCommand,serveNativeTools} from './lib/native-mcp.js'
 
 async function session(root,start,upgrade){
   const file=sessionFile(root)
@@ -64,20 +65,57 @@ function open(url){
   child.on('error',err=>{report('browser-launch',err);console.error('请手动打开上方网址。')})
   child.unref()
 }
+function projectApi(s){
+  return async function api(action,payload){
+    const opts=payload===undefined?{}:{method:'POST',body:Buffer.isBuffer(payload)?payload:JSON.stringify(payload)}
+    const res=await fetch(s.url+'api/git-bugfix/'+action,{...opts,redirect:'error'})
+    const result=await res.json()
+    if(!res.ok||result.ok===false)throw Error(result.error||'请求失败')
+    return result
+  }
+}
+
+async function nativeProject(cwd){
+  if(typeof cwd!=='string'||!path.isAbsolute(cwd)||/^[/\\]{2}/.test(cwd))throw Error('请选择本机 Git 项目绝对路径。')
+  const repo=await resolveRepo(await realpath(cwd))
+  if(!repo?.head)throw Error('请选择已有提交记录的本地 Git 项目文件夹。')
+  const root=await realpath(repo.root)
+  if(root.toLowerCase().split(path.sep).includes('.codex-git-bugfix'))throw Error('请使用主项目路径。')
+  const s=await session(root,true,true)
+  if(s.upgradePending)throw Error('请等待旧版项目任务结束后重试。')
+  return s
+}
+
 async function main(){
   const [cmd='open',cwd='.',...args]=process.argv.slice(2)
+  if(cmd==='mcp')return serveNativeTools(async project=>projectApi(await nativeProject(project)))
+  if(cmd==='native'){
+    const s=await nativeProject(cwd)
+    const [action='list',json='{}']=args
+    if(action==='open'||action==='url'){
+      const url=s.url+'?native=1'
+      console.log(url)
+      if(action==='open')open(url)
+      return
+    }
+    const input=JSON.parse(json)
+    console.log(JSON.stringify(await nativeCommand(projectApi(s),action,input,process.env.CODEX_THREAD_ID)))
+    return
+  }
   if(cmd==='check'){checkLogin();console.log('Codex CLI 已登录');return}
-  if(!['serve','open','url','close','status','state','add','import','fix','batch','continue','stop','settings','skills','model','diff','integrate','apply-all','retry','wait'].includes(cmd))throw Error('未知操作')
+  if(!['serve','open','url','close','status','state','add','import','fix','batch','continue','stop','settings','skills','model','diff','merge','integrate','apply-all','retry','wait'].includes(cmd))throw Error('未知操作')
   const repo=await resolveRepo(await realpath(cwd))
   if(!repo?.head)throw Error('请选择已有提交记录的本地 Git 项目文件夹。')
   const root=await realpath(repo.root)
   if(cmd==='serve'){
-    const s=await serve(root)
+    const s=await serve(root,undefined,{
+      nativeProjectUrl:async target=>(await nativeProject(target)).url+'?native=1'
+    })
     if(process.send)process.send(s)
     else console.log(s.url)
     return
   }
-  const needsUpdate=['retry','fix','batch','continue','apply-all'].includes(cmd)
+  const needsUpdate=['retry','fix','batch','continue','apply-all','merge'].includes(cmd)
   const s=await session(root,cmd!=='close',needsUpdate||cmd==='url'||cmd==='open')
   if(needsUpdate&&s.upgradePending)throw Error('项目服务版本过旧，请等待当前任务结束后重试。')
   if(cmd==='close'){
@@ -90,13 +128,7 @@ async function main(){
     if(cmd==='open')open(s.url)
     return
   }
-  async function api(action,payload){
-    const opts=payload===undefined?{}:{method:'POST',body:Buffer.isBuffer(payload)?payload:JSON.stringify(payload)}
-    const res=await fetch(s.url+'api/git-bugfix/'+action,{...opts,redirect:'error'})
-    const result=await res.json()
-    if(!res.ok||result.ok===false)throw Error(result.error||'请求失败')
-    return result
-  }
+  const api=projectApi(s)
   let data
   if(cmd==='state'||cmd==='status'||cmd==='wait'){
     const until=Date.now()+Math.min(120,Number(args[0]||20))*1000
@@ -121,23 +153,26 @@ async function main(){
       autoApply:args[2]===undefined?undefined:args[2]==='true'})
   }
   else if(cmd==='model'){
-    if(!args.length){
+    const catalog=await api('models')
+    if(!args.length) data={...catalog,selected:catalog.defaultModel}
+    else {
       const {state}=await api('state')
-      data={...await api('models'),selected:state.settings.codexModel}
-    }else{
-      if(args[0]!=='default')await api('models')
-      data=await api('settings',{codexModel:args[0]==='default'?'':args[0]})
+      const bug=state.bugs.find(item=>item.key===args[1])
+      if(!bug?.desktopThreadId)throw Error('请提供已有对话的缺陷 key。全局模型请在 Codex 中设置。')
+      const codexModel=args[0]==='default'?catalog.defaultModel:args[0]
+      data=await api('thread-settings',{key:bug.key,conversationId:bug.conversationId,threadId:bug.desktopThreadId,codexModel})
     }
   }
   else if(cmd==='skills'){
     const {state}=await api('state')
     if(!args.length){
-      console.log(JSON.stringify({useAllSkills:state.settings.useAllSkills,skills:state.skills.map(({name,path,source,selected})=>({name,path,source,selected}))}))
+      console.log(JSON.stringify({manageSkills:state.settings.manageSkills,useAllSkills:state.settings.useAllSkills,skills:state.skills.map(({name,path,source,selected})=>({name,path,source,selected}))}))
       return
     }
-    if(args[0]==='all')data=await api('settings',{useAllSkills:true})
-    else if(args[0]==='manual')data=await api('settings',{useAllSkills:false})
-    else if(args[0]==='none')data=await api('settings',{useAllSkills:false,skillPaths:[]})
+    if(args[0]==='off')data=await api('settings',{manageSkills:false})
+    else if(args[0]==='all')data=await api('settings',{manageSkills:true,useAllSkills:true})
+    else if(args[0]==='manual')data=await api('settings',{manageSkills:true,useAllSkills:false})
+    else if(args[0]==='none')data=await api('settings',{manageSkills:true,useAllSkills:false,skillPaths:[]})
     else {
       if(!args.every(f=>state.skills.some(s=>s.path===f)))throw Error('技能路径无效，请先查看可用技能。')
       data=await api('settings',{skillPaths:args,useAllSkills:false})

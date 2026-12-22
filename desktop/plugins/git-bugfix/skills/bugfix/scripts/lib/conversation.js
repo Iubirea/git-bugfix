@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { createReadStream } from 'node:fs'
 import { appendFile, mkdir, rm, stat } from 'node:fs/promises'
 import path from 'node:path'
@@ -188,4 +189,62 @@ export async function removeConversation(root, bug) {
 export function recentDialogue(messages) {
   return messages.filter(m => ['user', 'assistant', 'legacy'].includes(m.role))
     .slice(-20).map(m => (m.role === 'user' ? '用户' : 'AI') + '：' + m.text).join('\n').slice(-16000)
+}
+
+// Thread items are untrusted. Project only public text, tool names and file
+// paths. In particular never return tool output, reasoning or image data URLs.
+function publicItems(item) {
+  const { id, type } = item
+  if (type === 'userMessage') {
+    const text = (item.content ?? []).map(block => {
+      if (block.type === 'text') return block.text
+      if (block.type === 'image' || block.type === 'localImage') return '[图片]'
+      if (block.type === 'audio' || block.type === 'localAudio') return '[音频]'
+      if (block.type === 'mention' || block.type === 'skill') return block.name || block.path
+    }).filter(Boolean).join('\n')
+    return text ? [{ role: 'user', id, text }] : []
+  }
+  if (type === 'agentMessage' && item.text) return [{ role: 'assistant', id, text: item.text }]
+  const status = item.status === 'inProgress' ? 'running'
+    : item.status === 'failed' || item.status === 'declined' || item.error || item.exitCode ? 'failed' : 'completed'
+  const step = { role: 'step', status, id }
+  if (Number.isFinite(item.durationMs)) step.durationMs = item.durationMs
+  if (Number.isInteger(item.exitCode)) step.exitCode = item.exitCode
+  if (type === 'fileChange') return (item.changes ?? []).map(change => ({
+    ...step, kind: 'change', changeKind: change.kind?.type ?? change.kind, text: change.path,
+  }))
+  if (type === 'commandExecution') return [{ ...step, kind: 'command', text: item.command }]
+  if (type === 'mcpToolCall') return [{ ...step, kind: 'mcp', text: item.server + '.' + item.tool }]
+  if (type === 'imageView') return [{ ...step, kind: 'image', text: item.path || '图片' }]
+  return []
+}
+
+export function threadMessages(id, turns, live, activeTurnId) {
+  const byTurn = new Map(turns.map(turn => [turn.id, turn]))
+  if (live?.turnId) {
+    const turn = byTurn.get(live.turnId)
+    const items = new Map((turn?.items ?? []).map(item => [item.id, item]))
+    for (const [key, item] of live.items) items.set(key, item)
+    byTurn.set(live.turnId, { ...turn, id: live.turnId, items: [...items.values()] })
+  }
+  const messages = []
+  for (const turn of byTurn.values()) {
+    for (const item of turn.items) messages.push(...publicItems(item))
+    if (turn.status === 'failed') messages.push({ role: 'error', text: 'Codex 未完成本轮。' })
+    if (turn.status === 'interrupted' && turn.id !== live?.turnId && turn.id !== activeTurnId) {
+      messages.push({ role: 'error', text: '本轮已停止。' })
+    }
+  }
+  const version = id + '-' + createHash('sha256').update(JSON.stringify(messages)).digest('hex')
+  return { version, messages }
+}
+
+export function threadPage(history, cursor, previous) {
+  const { version, messages } = history
+  if (version === cursor) return { version }
+  if (!previous || previous.version !== cursor) return { version, messages }
+  let replaceFrom = 0
+  while (replaceFrom < messages.length && replaceFrom < previous.messages.length &&
+         JSON.stringify(messages[replaceFrom]) === JSON.stringify(previous.messages[replaceFrom])) replaceFrom++
+  return { version, replaceFrom, messages: messages.slice(replaceFrom) }
 }

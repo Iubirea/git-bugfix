@@ -68,13 +68,21 @@ export function repairSettings(source) {
   }
 }
 
-export async function syncRepairSettings(limiter, seed, patch = {}) {
+export async function syncRepairSettings(limiter, seed, patch = {}, threadBacked = false) {
+  const sharedFields = source => {
+    const fields = repairSettings(source)
+    if (threadBacked) {
+      delete fields.codexModel
+      delete fields.codexReasoningEffort
+    }
+    return fields
+  }
   const file = path.join(limiter.configDir, 'repair-settings.json')
   async function read() {
     try {
       const data = JSON.parse(await readFile(file, 'utf8'))
       if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('全局修复设置格式错误')
-      return repairSettings(data)
+      return sharedFields(data)
     } catch (error) {
       if (error.code !== 'ENOENT') throw error
       return null
@@ -89,23 +97,10 @@ export async function syncRepairSettings(limiter, seed, patch = {}) {
   return limiter.withMutex(async () => {
     const current = await read()
     if (current && !editing) return current
-    const next = repairSettings({ ...(current ?? seed), ...patch })
+    const next = sharedFields({ ...(current ?? seed), ...patch })
     await atomicWriteJson(file, next)
     return next
   })
-}
-
-export async function readGlobalChatAccess(configDir) {
-  try {
-    const data = JSON.parse(await readFile(path.join(configDir, 'chat-access.json'), 'utf8'))
-    return data?.access === 'full' ? 'full' : 'request'
-  } catch {
-    return 'request'
-  }
-}
-
-export async function writeGlobalChatAccess(configDir, access) {
-  await atomicWriteJson(path.join(configDir, 'chat-access.json'), { access })
 }
 
 async function atomicWriteJson(file, data) {

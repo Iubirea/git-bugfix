@@ -50,7 +50,7 @@ test('思考强度滑块支持键盘、鼠标、触控和模型切换，发送�
   page.on('console', msg => { if (['warning', 'error'].includes(msg.type())) errors.push(msg.text()) })
   const catalog = { ok: true, defaultModel: 'sol', defaultReasoningEffort: 'high', models: [
     { id: 'sol', name: 'GPT-6.2 Sol', supportedReasoningEfforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'], defaultReasoningEffort: 'low' },
-    { id: 'astra', name: 'GPT-6.3-Astra', supportedReasoningEfforts: ['low', 'medium', 'high', 'xhigh', 'ultra', 'persistent'], defaultReasoningEffort: 'medium' },
+    { id: 'astra', name: 'GPT-6.3-Astra', serviceTiers: [{ id: 'priority', name: 'Fast' }], supportedReasoningEfforts: ['low', 'medium', 'high', 'xhigh', 'ultra', 'persistent'], defaultReasoningEffort: 'medium' },
     { id: 'lite', name: 'Lite', supportedReasoningEfforts: ['low', 'medium'], defaultReasoningEffort: 'low' },
     { id: 'fixed', name: 'Fixed', supportedReasoningEfforts: ['medium'] },
   ] }
@@ -76,10 +76,16 @@ test('思考强度滑块支持键盘、鼠标、触控和模型切换，发送�
   await models.click()
   await page.getByRole('button', { name: 'GPT-6.3-Astra' }).click()
   await trigger.click()
-  assert.equal(await models.innerText(), '6.3 Astra')
+  assert.equal(await models.innerText(), 'GPT-6.3 Astra')
   assert.equal(await card.locator('.effort-ticks i').count(), 5)
   assert.equal(await card.locator('[data-filled=true]').count(), 2)
   await capture('effort-high')
+  const speed = card.locator('.effort-speed')
+  await speed.click()
+  assert.equal(await speed.getAttribute('aria-pressed'), 'true')
+  assert.equal(await trigger.locator('.speed-badge').count(), 1)
+  await speed.click()
+  assert.equal(await trigger.locator('.speed-badge').count(), 0)
   const infinity = card.getByRole('button', { name: '持续思考' })
   await infinity.click()
   assert.equal(await label.innerText(), '持续')
@@ -87,9 +93,9 @@ test('思考强度滑块支持键盘、鼠标、触控和模型切换，发送�
   assert.equal(await label.innerText(), '高')
   const astra = await slider.boundingBox()
   await page.mouse.click(astra.x + astra.width - 5, astra.y + 14)
-  assert.equal(await label.innerText(), 'Ultra')
+  assert.equal(await label.innerText(), '极致')
   assert.equal(await infinity.isVisible(), true)
-  assert.equal(await card.locator('.effort-ticks').count(), 0)
+  assert.equal(await card.locator('.effort-ticks').count(), 1)
   await capture('effort-astra-ultra')
   await slider.press('ArrowLeft')
   await slider.press('ArrowLeft')
@@ -107,9 +113,9 @@ test('思考强度滑块支持键盘、鼠标、触控和模型切换，发送�
   await page.mouse.move(x + 14, y + 14)
   await page.mouse.down()
   await page.mouse.move(x + width - 8, y + 14, { steps: 12 })
-  assert.equal(await label.innerText(), 'Ultra')
+  assert.equal(await label.innerText(), '极致')
   await page.mouse.up()
-  assert.equal(await card.locator('.effort-ticks').count(), 0)
+  assert.equal(await card.locator('.effort-ticks').count(), 1)
   await capture('effort-light')
   await page.keyboard.press('Escape')
   assert.equal(await card.count(), 0)
@@ -131,7 +137,8 @@ test('思考强度滑块支持键盘、鼠标、触控和模型切换，发送�
   await trigger.click()
   assert.equal(await slider.count(), 0)
   await page.getByRole('button', { name: '刷新模型' }).click()
-  await page.getByRole('button', { name: /跟随 Codex 默认/ }).click()
+  assert.equal(await page.getByRole('button', { name: /跟随 Codex 默认/ }).count(), 0)
+  await page.getByRole('button', { name: 'GPT-6.2 Sol', exact: true }).click()
   await trigger.click()
   await slider.press('End')
   await slider.press('Escape')

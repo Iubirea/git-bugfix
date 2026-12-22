@@ -98,6 +98,29 @@ test('网页版收到旧状态后自动跟进单条和批量修复，列表操�
     await page.getByRole('button', { name: '清空列表', exact: true }).click()
     await page.getByRole('button', { name: '确认清空', exact: true }).click()
     await page.getByText('还没有缺陷', { exact: true }).waitFor()
+
+    await page.route('**/api/git-bugfix/models', route => route.fulfill({
+      json: { ok: true, models: [], defaultModel: 'not-in-catalog', desktop: { showContextUsage: true } },
+    }))
+    await api('import-text', { title: '网页对话控件回归' })
+    await click(card, '对话详情')
+    const chat = page.getByRole('region', { name: /对话详情/ })
+    await chat.getByRole('button', { name: '添加文件', exact: true }).waitFor()
+    assert.equal(await chat.locator('.chat-access, .chat-context, .chat-model, .chat-mic').count(), 0)
+    await chat.getByRole('button', { name: '语音输入', exact: true }).waitFor()
+    await chat.getByLabel('发送给 AI 的消息').fill('请检查附件')
+    await chat.locator('input[type=file]').setInputFiles({
+      name: 'repro.txt', mimeType: 'text/plain', buffer: Buffer.from('fixture'),
+    })
+    const message = page.waitForRequest('**/api/git-bugfix/message')
+    await chat.getByRole('button', { name: '发送', exact: true }).click()
+    const body = (await message).postDataJSON()
+    assert.equal(body.text, '请检查附件')
+    assert.equal(body.files[0].name, 'repro.txt')
+    for (const field of ['access', 'codexModel', 'codexReasoningEffort', 'serviceTier']) {
+      assert.equal(Object.hasOwn(body, field), false)
+    }
+    await chat.locator('.chat-user').filter({ hasText: '请检查附件' }).waitFor()
     assert.equal(navigations, 1)
     assert.deepEqual(errors, [])
   } finally {
