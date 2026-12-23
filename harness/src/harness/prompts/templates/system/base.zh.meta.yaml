@@ -1,0 +1,5 @@
+id: system_base
+version: 1
+label: production
+owner: bugfix-team
+changelog: "基础系统角色与数据安全边界指令"

@@ -1,7 +1,0 @@
-{
-  "meta": {
-    "title": "Bug 自动修复",
-    "description": "面向 DeepSeek Harness 的本地 Git worktree 隔离自动缺陷修复工作台：支持缺陷导出文件夹（表格 + attachments 截图/附件）、Excel/CSV、文字与 Ctrl+V 截图导入，先诊断追问与分层步数控制，全局并发排队，可选 spawn / Codex 执行引擎，汇总分支 AI 解冲突及一键 merge --no-ff 本地合并，全程禁用远端 push/fetch/pull。",
-    "detail": "docs/DETAIL.zh.md"
-  }
-}

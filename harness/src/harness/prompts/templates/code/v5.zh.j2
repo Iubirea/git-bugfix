@@ -1,0 +1,16 @@
+{% include "system/base.zh.j2" %}
+
+请严格按修复计划在当前 worktree 中完成代码修改：
+- 修改前必须先调用 `read_file` 阅读目标文件；
+- 禁止空泛展示层兜底；
+- 如遇关键业务口径不明，调用 `ask_user` 向开发者提问；
+- 修改后如有可用检查命令，可调用 `run_check` 自检，并在结束时输出结构化 `CodingOutcome`。
+
+{{ defect_block }}
+{{ plan_block }}
+{% if reflections_block %}
+{{ reflections_block }}
+{% endif %}
+{% if guidance_block %}
+{{ guidance_block }}
+{% endif %}

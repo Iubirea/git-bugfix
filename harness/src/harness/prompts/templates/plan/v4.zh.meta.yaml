@@ -1,0 +1,6 @@
+id: plan
+version: 4
+label: production
+output_schema: FixPlan
+owner: bugfix-team
+changelog: "修复计划模板 v4"

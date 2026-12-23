@@ -1,0 +1,35 @@
+services:
+  api:
+    build: .
+    command: harness serve --host 0.0.0.0 --port 17861
+    ports:
+      - "17861:17861"
+    env_file:
+      - .env
+    volumes:
+      - harness_data:/root/.bugfix-harness
+
+  worker:
+    build: .
+    command: harness worker
+    env_file:
+      - .env
+    volumes:
+      - harness_data:/root/.bugfix-harness
+
+  postgres:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: harness
+      POSTGRES_PASSWORD: harness_password
+      POSTGRES_DB: harness
+    ports:
+      - "5432:5432"
+
+  redis:
+    image: redis:7
+    ports:
+      - "6379:6379"
+
+volumes:
+  harness_data:

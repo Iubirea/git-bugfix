@@ -1,0 +1,6 @@
+id: review
+version: 2
+label: production
+output_schema: ReviewResult
+owner: bugfix-team
+changelog: "异构 Critic 代码审查模板 v2"

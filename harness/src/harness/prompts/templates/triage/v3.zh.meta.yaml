@@ -1,0 +1,6 @@
+id: triage
+version: 3
+label: production
+output_schema: TriageResult
+owner: bugfix-team
+changelog: "缺陷分诊模板 v3"

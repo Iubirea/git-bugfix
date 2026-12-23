@@ -1,0 +1,6 @@
+id: reflect
+version: 1
+label: production
+output_schema: ReflectionResult
+owner: bugfix-team
+changelog: "失败归因模板 v1"

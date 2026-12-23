@@ -1,0 +1,9 @@
+{% include "system/base.zh.j2" %}
+
+请基于缺陷、分诊结论与定位候选文件，制定最小化、可验证的修复计划（禁止展示层兜底）。
+
+{{ defect_block }}
+{{ context_block }}
+{% if guidance_block %}
+{{ guidance_block }}
+{% endif %}

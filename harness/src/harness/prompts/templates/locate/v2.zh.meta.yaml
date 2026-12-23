@@ -1,0 +1,6 @@
+id: locate
+version: 2
+label: production
+output_schema: LocateResult
+owner: bugfix-team
+changelog: "候选代码精筛模板 v2"

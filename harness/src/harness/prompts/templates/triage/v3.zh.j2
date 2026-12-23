@@ -1,0 +1,8 @@
+{% include "system/base.zh.j2" %}
+
+请对以下缺陷进行分诊（Triage），判断类别、可修复性以及是否缺少关键信息。
+
+{{ defect_block }}
+{% if guidance_block %}
+{{ guidance_block }}
+{% endif %}
